@@ -6,12 +6,17 @@ from pathlib import Path
 import pytest
 
 from tokentax.analysis import (
+    CompliantComparison,
+    DatasetAudit,
     ReasoningComparison,
     StrategyAnalysis,
     analysis_markdown,
     analyze,
+    audit_records,
+    compare_compliant_reasoning,
     compare_reasoning_length,
     comparison_markdown,
+    compliant_comparison_markdown,
     extract_reasoning,
     is_english_reasoning,
 )
@@ -451,3 +456,180 @@ def test_analyze_strategies_script_errors_on_missing_file(tmp_path):
     )
     assert result.returncode == 1
     assert "file not found" in result.stderr
+
+
+def test_audit_records_handles_empty_balanced_duplicates_and_unbalanced():
+    empty = audit_records([])
+    assert empty == DatasetAudit(0, 0, 0, (), ())
+    assert empty.is_balanced is False
+
+    balanced = audit_records(
+        [
+            _rec("vie_Latn", "native", "Đoạn văn nói rõ đây là B.\nANSWER: B", item_id="1"),
+            _rec("vie_Latn", "direct", "ANSWER: B", item_id="1"),
+            _rec("zho_Hans", "native", "根据段落，答案是B。\nANSWER: B", item_id="1"),
+            _rec("zho_Hans", "direct", "ANSWER: B", item_id="1"),
+        ]
+    )
+    assert balanced.total == 4
+    assert balanced.unique_keys == 4
+    assert balanced.duplicates == 0
+    assert balanced.counts_by_lang == (("vie_Latn", 2), ("zho_Hans", 2))
+    assert balanced.counts_by_strategy == (("native", 2), ("direct", 2))
+    assert balanced.is_balanced is True
+
+    duplicated = audit_records(
+        [
+            _rec("vie_Latn", "native", "Đoạn văn nói rõ đây là B.\nANSWER: B", item_id="1"),
+            _rec("vie_Latn", "native", "Đoạn văn nói rõ đây là B.\nANSWER: B", item_id="1"),
+        ]
+    )
+    assert duplicated.duplicates == 1
+    assert duplicated.is_balanced is False
+
+    unbalanced = audit_records(
+        [
+            _rec("vie_Latn", "native", "Đoạn văn nói rõ đây là B.\nANSWER: B", item_id="1"),
+            _rec("vie_Latn", "native", "Đoạn văn nói rõ đây là B.\nANSWER: B", item_id="2"),
+            _rec("zho_Hans", "native", "根据段落，答案是B。\nANSWER: B", item_id="1"),
+        ]
+    )
+    assert unbalanced.duplicates == 0
+    assert unbalanced.is_balanced is False
+
+
+def test_compare_compliant_reasoning_and_markdown():
+    records = [
+        _rec(
+            "vie_Latn",
+            "native",
+            "Đoạn văn nói rõ đây là phương án đúng.\nANSWER: B",
+            out=80,
+            item_id="1",
+        ),
+        _rec(
+            "vie_Latn",
+            "native",
+            "The passage clearly shows option B is right.\nANSWER: B",
+            out=120,
+            item_id="2",
+        ),
+        _rec(
+            "vie_Latn",
+            "english_reasoning",
+            "The passage states option B is correct because it matches.\nANSWER: B",
+            out=100,
+            item_id="1",
+        ),
+        _rec(
+            "vie_Latn",
+            "english_reasoning",
+            "The text explains that option B is true.\nANSWER: B",
+            out=100,
+            item_id="2",
+        ),
+        _rec(
+            "zho_Hans",
+            "native",
+            "The passage explains why B is right.\nANSWER: B",
+            out=90,
+            item_id="1",
+        ),
+        _rec(
+            "zho_Hans",
+            "english_reasoning",
+            "根据段落内容，选项B是正确的。\nANSWER: B",
+            out=70,
+            item_id="1",
+        ),
+    ]
+
+    comparisons = compare_compliant_reasoning(records)
+
+    assert comparisons == (
+        CompliantComparison("vie_Latn", 2, 1, 80.0, 2, 2, 100.0),
+        CompliantComparison("zho_Hans", 1, 0, None, 1, 0, None),
+    )
+    assert comparisons[0].compliant_vs_english_pct == pytest.approx(-20.0)
+    assert comparisons[1].compliant_vs_english_pct is None
+
+    md = compliant_comparison_markdown(comparisons)
+    lines = md.splitlines()
+    assert lines[0] == (
+        "| Language | Native compliant | Native output | "
+        "English compliant | English output | Compliant Δ |"
+    )
+    assert "| vie_Latn | 1/2 | 80 | 2/2 | 100 | -20% |" in lines
+    assert "| zho_Hans | 0/1 | - | 0/1 | - | - |" in lines
+
+
+def test_analyze_strategies_script_writes_utf8_out_audit_and_stderr_note(tmp_path):
+    jsonl = tmp_path / "run.jsonl"
+    out_md = tmp_path / "reports" / "summary.md"
+    records = [
+        _rec(
+            "vie_Latn",
+            "native",
+            "Đoạn văn nói rõ đây là phương án đúng.\nANSWER: B",
+            out=80,
+            item_id="1",
+        ),
+        _rec(
+            "vie_Latn",
+            "native",
+            "The passage clearly says option B is right",
+            predicted=None,
+            out=200,
+            item_id="2",
+        ),
+        _rec(
+            "vie_Latn",
+            "english_reasoning",
+            "The text shows choice B is correct.\nANSWER: B",
+            out=100,
+            item_id="1",
+        ),
+        _rec(
+            "vie_Latn",
+            "english_reasoning",
+            "Đoạn văn nói rõ đây là đáp án đúng.\nANSWER: B",
+            out=75,
+            item_id="2",
+        ),
+        _rec(
+            "vie_Latn",
+            "english_reasoning",
+            "Đoạn văn nói rõ đây là đáp án đúng.\nANSWER: B",
+            out=75,
+            item_id="2",
+        ),
+    ]
+    for record in records:
+        append_record(jsonl, record)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(_script_path()),
+            str(jsonl),
+            "--audit-lang",
+            "vie_Latn",
+            "-o",
+            str(out_md),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0
+    assert result.stdout == ""
+    assert "duplicates=1" in result.stderr
+    written = out_md.read_text(encoding="utf-8")
+    assert "| Language | Strategy | n | Accuracy |" in written
+    assert "| Language | Native output | English output |" in written
+    assert "| Language | Native compliant | Native output |" in written
+    assert "### Audit: vie_Latn" in written
+    assert "[native 2] (parse_fail, english_reasoning):" in written
+    assert "[english_reasoning 2] (non_english_reasoning):" in written
+    assert "Đoạn văn nói rõ đây là đáp án đúng." in written

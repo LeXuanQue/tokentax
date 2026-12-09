@@ -470,3 +470,130 @@ def comparison_markdown(comparisons: Sequence[ReasoningComparison]) -> str:
         ]
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
+
+
+@dataclass(frozen=True)
+class DatasetAudit:
+    total: int
+    unique_keys: int
+    duplicates: int
+    counts_by_lang: tuple[tuple[str, int], ...]
+    counts_by_strategy: tuple[tuple[str, int], ...]
+
+    @property
+    def is_balanced(self) -> bool:
+        return (
+            self.total > 0
+            and self.duplicates == 0
+            and len({n for _, n in self.counts_by_lang}) == 1
+            and len({n for _, n in self.counts_by_strategy}) == 1
+        )
+
+
+def audit_records(records: Iterable[CallRecord]) -> DatasetAudit:
+    """Count total records, duplicate keys, and per-language / per-strategy coverage."""
+    total = 0
+    seen_keys: set[str] = set()
+    by_lang: dict[str, int] = {}
+    by_strategy: dict[str, int] = {}
+    for record in records:
+        total += 1
+        seen_keys.add(record.key)
+        by_lang[record.lang] = by_lang.get(record.lang, 0) + 1
+        by_strategy[record.strategy] = by_strategy.get(record.strategy, 0) + 1
+    order = {s: i for i, s in enumerate(STRATEGIES)}
+    return DatasetAudit(
+        total=total,
+        unique_keys=len(seen_keys),
+        duplicates=total - len(seen_keys),
+        counts_by_lang=tuple(sorted(by_lang.items())),
+        counts_by_strategy=tuple(
+            sorted(by_strategy.items(), key=lambda kv: (order.get(kv[0], 99), kv[0]))
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class CompliantComparison:
+    lang: str
+    native_n: int
+    native_compliant_n: int
+    native_compliant_output: float | None
+    english_n: int
+    english_compliant_n: int
+    english_compliant_output: float | None
+
+    @property
+    def compliant_vs_english_pct(self) -> float | None:
+        if (
+            self.native_compliant_output is None
+            or self.english_compliant_output is None
+            or self.english_compliant_output <= 0
+        ):
+            return None
+        return (self.native_compliant_output / self.english_compliant_output - 1) * 100
+
+
+def compare_compliant_reasoning(
+    records: Iterable[CallRecord],
+) -> tuple[CompliantComparison, ...]:
+    """Compare output tokens on language-compliant ``native`` vs ``english_reasoning`` calls."""
+    groups: dict[tuple[str, str], list[CallRecord]] = {}
+    langs: set[str] = set()
+    for record in records:
+        groups.setdefault((record.lang, record.strategy), []).append(record)
+        langs.add(record.lang)
+
+    comparisons: list[CompliantComparison] = []
+    for lang in sorted(langs):
+        native_rs = groups.get((lang, "native"))
+        english_rs = groups.get((lang, "english_reasoning"))
+        if not native_rs or not english_rs:
+            continue
+        native_compliant = [
+            r.output_tokens
+            for r in native_rs
+            if extract_reasoning(r.output_text) and not is_english_reasoning(r.output_text)
+        ]
+        english_compliant = [
+            r.output_tokens for r in english_rs if is_english_reasoning(r.output_text)
+        ]
+        comparisons.append(
+            CompliantComparison(
+                lang=lang,
+                native_n=len(native_rs),
+                native_compliant_n=len(native_compliant),
+                native_compliant_output=mean(native_compliant) if native_compliant else None,
+                english_n=len(english_rs),
+                english_compliant_n=len(english_compliant),
+                english_compliant_output=mean(english_compliant) if english_compliant else None,
+            )
+        )
+    return tuple(comparisons)
+
+
+def compliant_comparison_markdown(comparisons: Sequence[CompliantComparison]) -> str:
+    """Render compliant-only native-vs-English output length comparisons as Markdown."""
+    head = [
+        "Language",
+        "Native compliant",
+        "Native output",
+        "English compliant",
+        "English output",
+        "Compliant Δ",
+    ]
+    lines = ["| " + " | ".join(head) + " |", "|---|" + "---:|" * (len(head) - 1)]
+    for comp in comparisons:
+        pct = comp.compliant_vs_english_pct
+        cells = [
+            comp.lang,
+            f"{comp.native_compliant_n}/{comp.native_n}",
+            "-" if comp.native_compliant_output is None else f"{comp.native_compliant_output:.0f}",
+            f"{comp.english_compliant_n}/{comp.english_n}",
+            "-"
+            if comp.english_compliant_output is None
+            else f"{comp.english_compliant_output:.0f}",
+            "-" if pct is None else f"{pct:+.0f}%",
+        ]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
