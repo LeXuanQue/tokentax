@@ -152,14 +152,14 @@ All 900 Belebele questions × 8 languages. Each cell shows mean prompt tokens fo
 
 | Language | GPT-4o (o200k) | Gemma-3 | Qwen3 |
 |---|---:|---:|---:|
-| arb_Arab | 239 → 234 (-2%) | 263 → 254 (-3%) | 292 → 276 (-5%) |
-| hin_Deva | 278 → 260 (-6%) | 233 → 232 (-0%) | 759 → 660 (-13%) |
-| jpn_Jpan | 291 → 279 (-4%) | 224 → 225 (+0%) | 267 → 256 (-4%) |
-| kor_Hang | 252 → 245 (-3%) | 242 → 240 (-1%) | 288 → 275 (-5%) |
-| rus_Cyrl | 253 → 245 (-3%) | 256 → 246 (-4%) | 322 → 298 (-7%) |
-| tha_Thai | 317 → 310 (-2%) | 271 → 271 (+0%) | 426 → 399 (-6%) |
-| vie_Latn | 261 → 251 (-4%) | 248 → 242 (-2%) | 260 → 248 (-5%) |
-| zho_Hans | 220 → 222 (+1%) | 196 → 206 (+5%) | 193 → 201 (+4%) |
+| arb_Arab | 240 → 235 (-2%) | 264 → 255 (-3%) | 293 → 277 (-5%) |
+| hin_Deva | 279 → 261 (-6%) | 234 → 233 (-0%) | 760 → 661 (-13%) |
+| jpn_Jpan | 292 → 280 (-4%) | 225 → 226 (+0%) | 268 → 257 (-4%) |
+| kor_Hang | 253 → 246 (-3%) | 243 → 241 (-1%) | 289 → 276 (-4%) |
+| rus_Cyrl | 254 → 246 (-3%) | 257 → 247 (-4%) | 323 → 299 (-7%) |
+| tha_Thai | 318 → 311 (-2%) | 272 → 272 (+0%) | 427 → 400 (-6%) |
+| vie_Latn | 262 → 252 (-4%) | 249 → 243 (-2%) | 261 → 249 (-5%) |
+| zho_Hans | 221 → 223 (+1%) | 197 → 207 (+5%) | 194 → 202 (+4%) |
 
 **Takeaway: English instructions save only 0–14% on the input side, and cost more for
 Chinese.** In this task the passage and question, which stay in the original language, make up
