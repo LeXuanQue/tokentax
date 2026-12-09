@@ -1,0 +1,34 @@
+| Language | Strategy | n | Input tokens | Δ tokens |
+|---|---|---:|---:|---:|
+| arb_Arab | native | 900 | 264 | +0% |
+| arb_Arab | english_instructions | 900 | 255 | -3% |
+| arb_Arab | english_reasoning | 900 | 250 | -5% |
+| arb_Arab | direct | 900 | 246 | -7% |
+| hin_Deva | native | 900 | 234 | +0% |
+| hin_Deva | english_instructions | 900 | 233 | -0% |
+| hin_Deva | english_reasoning | 900 | 228 | -3% |
+| hin_Deva | direct | 900 | 224 | -4% |
+| jpn_Jpan | native | 900 | 225 | +0% |
+| jpn_Jpan | english_instructions | 900 | 226 | +0% |
+| jpn_Jpan | english_reasoning | 900 | 221 | -2% |
+| jpn_Jpan | direct | 900 | 217 | -4% |
+| kor_Hang | native | 900 | 243 | +0% |
+| kor_Hang | english_instructions | 900 | 241 | -1% |
+| kor_Hang | english_reasoning | 900 | 236 | -3% |
+| kor_Hang | direct | 900 | 232 | -5% |
+| rus_Cyrl | native | 900 | 257 | +0% |
+| rus_Cyrl | english_instructions | 900 | 247 | -4% |
+| rus_Cyrl | english_reasoning | 900 | 242 | -6% |
+| rus_Cyrl | direct | 900 | 238 | -7% |
+| tha_Thai | native | 900 | 272 | +0% |
+| tha_Thai | english_instructions | 900 | 272 | +0% |
+| tha_Thai | english_reasoning | 900 | 267 | -2% |
+| tha_Thai | direct | 900 | 263 | -3% |
+| vie_Latn | native | 900 | 249 | +0% |
+| vie_Latn | english_instructions | 900 | 243 | -2% |
+| vie_Latn | english_reasoning | 900 | 238 | -4% |
+| vie_Latn | direct | 900 | 234 | -6% |
+| zho_Hans | native | 900 | 197 | +0% |
+| zho_Hans | english_instructions | 900 | 207 | +5% |
+| zho_Hans | english_reasoning | 900 | 202 | +3% |
+| zho_Hans | direct | 900 | 198 | +1% |

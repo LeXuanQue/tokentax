@@ -20,7 +20,8 @@ classifiers = [
 [project.optional-dependencies]
 tiktoken = ["tiktoken>=0.7"]
 hf = ["tokenizers>=0.19"]
-all = ["tokentax[tiktoken,hf]"]
+llm = ["openai>=1.40"]
+all = ["tokentax[tiktoken,hf,llm]"]
 dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.5", "mypy>=1.10", "tokentax[tiktoken]"]
 
 [project.scripts]

@@ -7,6 +7,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from tokentax import strategy_cli
 from tokentax.corpus import ParallelCorpus, load_parallel_dir, load_sample
 from tokentax.measure import DEFAULT_PIVOT, measure
 from tokentax.normalize import inspect_text, normalize_text
@@ -45,6 +46,8 @@ def _build_parser() -> argparse.ArgumentParser:
     n.add_argument("-o", "--output", type=Path, help="Defaults to stdout")
     n.add_argument("--form", default="NFC")
     n.add_argument("--keep-invisible", action="store_true")
+
+    strategy_cli.add_parser(sub)
     return parser
 
 
@@ -89,7 +92,12 @@ def _run_normalize(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-_COMMANDS = {"measure": _run_measure, "inspect": _run_inspect, "normalize": _run_normalize}
+_COMMANDS = {
+    "measure": _run_measure,
+    "inspect": _run_inspect,
+    "normalize": _run_normalize,
+    "strategies": strategy_cli.run,
+}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

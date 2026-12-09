@@ -108,6 +108,68 @@ copied out of PDFs or produced on macOS. Each cell is the extra tokens you pay:
 
 Reproduce: `python scripts/nfd_penalty.py <flores200_dataset/devtest>`.
 
+## Strategies: save tokens without losing accuracy
+
+Changing the tokenizer is not always possible. Changing the prompt is. `tokentax strategies`
+runs the same [Belebele](https://huggingface.co/datasets/facebook/belebele) questions
+(4-way multiple choice over FLORES passages, CC BY-SA 4.0) with four prompt strategies and
+reports billed tokens **and** accuracy for each, so you see the trade-off rather than guess it.
+
+| Strategy | Instructions | Reasoning | Notes |
+|---|---|---|---|
+| `native` | item's language | item's language | baseline |
+| `english_instructions` | English | item's language | cheaper system prompt |
+| `english_reasoning` | English | English | cheaper output too |
+| `direct` | English | none | lower bound on tokens |
+
+All strategies end with the same `ANSWER: <letter>` line, so scoring is identical. Native
+templates ship for 10 languages (`vie_Latn`, `zho_Hans`, `jpn_Jpan`, `kor_Hang`, `tha_Thai`,
+`hin_Deva`, `rus_Cyrl`, `arb_Arab`, `fra_Latn`, `ind_Latn`). For other languages `native` is
+skipped. Native-speaker review of the templates is very welcome.
+
+```bash
+pip install "tokentax[all]"
+# Download data/<lang>.jsonl files from facebook/belebele into ./belebele first.
+
+# Free: prompt-side tokens only, counted locally
+tokentax strategies --data belebele --langs vie_Latn tha_Thai --dry-run -t tiktoken:o200k_base
+
+# Paid: real billed tokens and accuracy from any OpenAI-compatible API
+export OPENAI_API_KEY=...
+tokentax strategies --data belebele --langs vie_Latn tha_Thai --limit 100   --model gpt-4o-mini --out results/strategies.jsonl
+
+# DeepSeek, OpenRouter, vLLM, Ollama: same command, add --base-url and --api-key-env
+```
+
+`--out` stores every call (including the raw model output, for auditing). Rerunning the same
+command skips calls already stored, so an interrupted run never pays twice. Token counts come
+from the API's own `usage` field, i.e. exactly what you are billed.
+
+### Dry-run results: the input side
+
+All 900 Belebele questions × 8 languages. Each cell shows mean prompt tokens for `native` →
+`english_instructions`. Full tables: `results/strategies_dryrun_*.md`.
+
+| Language | GPT-4o (o200k) | Gemma-3 | Qwen3 |
+|---|---:|---:|---:|
+| arb_Arab | 239 → 234 (-2%) | 263 → 254 (-3%) | 292 → 276 (-5%) |
+| hin_Deva | 278 → 260 (-6%) | 233 → 232 (-0%) | 759 → 660 (-13%) |
+| jpn_Jpan | 291 → 279 (-4%) | 224 → 225 (+0%) | 267 → 256 (-4%) |
+| kor_Hang | 252 → 245 (-3%) | 242 → 240 (-1%) | 288 → 275 (-5%) |
+| rus_Cyrl | 253 → 245 (-3%) | 256 → 246 (-4%) | 322 → 298 (-7%) |
+| tha_Thai | 317 → 310 (-2%) | 271 → 271 (+0%) | 426 → 399 (-6%) |
+| vie_Latn | 261 → 251 (-4%) | 248 → 242 (-2%) | 260 → 248 (-5%) |
+| zho_Hans | 220 → 222 (+1%) | 196 → 206 (+5%) | 193 → 201 (+4%) |
+
+**Takeaway: English instructions save only 0–14% on the input side, and cost more for
+Chinese.** In this task the passage and question, which stay in the original language, make up
+most of the prompt, while the instructions are about 40 tokens. The saving grows with the share
+of the prompt that is instructions: long agent system prompts, tool descriptions, RAG
+templates. It is largest where the tokenizer is worst for the language (Hindi on Qwen3: −13%).
+
+The bigger lever is the **output side**: how many tokens the model spends reasoning. A dry run
+cannot measure that; a paid run (`--model ...`) can, together with the accuracy cost.
+
 ## Measuring on FLORES-200 or your own data
 
 `--corpus` accepts any directory of line-aligned files named `<lang>.<anything>`: line *i* of
@@ -149,8 +211,9 @@ print(report.to_markdown(results))
 - [x] `inspect` / `normalize`: Unicode hygiene
 - [ ] `price`: convert parity into $ per 1M words using provider price tables
 - [ ] `route`: pick the cheapest model for a given language by *effective* price
-- [ ] `strategies`: benchmark English instructions / English reasoning vs native-language
-      prompts, measuring both token savings and accuracy loss per language
+- [x] `strategies`: English instructions / English reasoning vs native-language prompts,
+      measuring token savings and accuracy per language
+- [ ] publish `strategies` results across models and languages
 
 ## Background
 
