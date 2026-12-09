@@ -1,0 +1,172 @@
+# tokentax
+
+**Measure and reduce the "token tax" that LLMs charge for non-English languages.**
+
+Most LLM tokenizers are trained on English-heavy data. The same sentence in Hindi, Thai or
+Burmese can cost 1.2x to 16x more tokens than in English, depending on the tokenizer. That means a higher bill, slower
+responses and a shorter effective context window. `tokentax` measures that gap for any tokenizer
+and language, and fixes the cheap part of it (Unicode hygiene) for you.
+
+## Install
+
+```bash
+pip install "tokentax[all]"        # tiktoken + Hugging Face tokenizers
+pip install tokentax               # core only (no tokenizer backends)
+```
+
+## Quick start
+
+```bash
+# How much more does each language cost than English?
+tokentax measure -t tiktoken:o200k_base -t hf:Qwen/Qwen2.5-7B
+
+# Find Unicode problems that silently waste tokens (exit code 1 if any)
+tokentax inspect prompts/*.txt
+
+# Fix them: NFC composition + removal of zero-width junk
+tokentax normalize prompt.txt -o prompt.clean.txt
+```
+
+Tokenizer specs:
+
+| Spec | Example | Backend |
+|---|---|---|
+| `bytes` | `bytes` | UTF-8 bytes (baseline, no dependency) |
+| `tiktoken:<encoding>` | `tiktoken:o200k_base` | OpenAI encodings |
+| `hf:<model id>` | `hf:Qwen/Qwen2.5-7B` | Any Hugging Face repo with a `tokenizer.json` |
+
+Gated models (Llama, Gemma) need `huggingface-cli login` first.
+
+## Results: FLORES-200 devtest
+
+1,012 parallel sentences per language, 21 languages, NFC-normalized. Each cell is the cost
+multiplier against English for the same content. **Bold** marks the cheapest tokenizer for that
+language. Full data, including GPT-2, Mistral-Nemo and a byte baseline:
+[`results/flores200_devtest.csv`](results/flores200_devtest.csv).
+
+| Language | Llama-2 | GPT-4 (cl100k) | Llama-3.1 | DeepSeek-V3 | Qwen3 | GPT-4o (o200k) | Gemma-3 | BLOOM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| mya_Mymr | 8.35x | 11.62x | 11.62x | 5.30x | 8.93x | 3.16x | **2.41x** | 9.99x |
+| khm_Khmr | 9.90x | 8.43x | 8.43x | 6.49x | 6.20x | 3.27x | **2.45x** | 5.96x |
+| amh_Ethi | 7.25x | 7.59x | 7.59x | 5.97x | 4.05x | 5.78x | **1.94x** | 5.00x |
+| tam_Taml | 5.86x | 7.64x | 7.65x | 3.07x | 6.11x | 1.98x | 1.47x | **1.28x** |
+| ben_Beng | 5.31x | 5.88x | 5.84x | 2.02x | 5.03x | 1.71x | 1.21x | **1.17x** |
+| tha_Thai | 4.35x | 4.35x | 2.19x | 1.78x | 2.55x | 1.96x | **1.61x** | 4.58x |
+| hin_Deva | 4.58x | 4.77x | 2.52x | 2.79x | 4.42x | 1.57x | 1.31x | **1.28x** |
+| heb_Hebr | 3.29x | 3.64x | 3.64x | 1.77x | **1.47x** | 1.48x | 1.73x | 2.89x |
+| kor_Hang | 3.16x | 2.37x | 1.49x | 1.64x | 1.63x | 1.47x | **1.37x** | 2.75x |
+| arb_Arab | 3.41x | 3.03x | 1.65x | 1.62x | 1.63x | 1.38x | 1.47x | **1.15x** |
+| vie_Latn | 2.91x | 2.44x | 1.39x | 2.12x | 1.44x | 1.49x | 1.37x | **1.26x** |
+| rus_Cyrl | 1.62x | 2.46x | 1.62x | 1.58x | 1.75x | 1.42x | **1.37x** | 2.46x |
+| swh_Latn | 1.85x | 1.95x | 1.93x | 1.94x | 1.94x | 1.49x | 1.64x | **1.24x** |
+| tur_Latn | 2.09x | 1.92x | 1.40x | 2.04x | 1.62x | 1.43x | **1.37x** | 1.96x |
+| jpn_Jpan | 2.23x | 2.27x | 1.51x | 1.42x | 1.40x | 1.66x | **1.21x** | 1.77x |
+| deu_Latn | 1.41x | 1.59x | 1.58x | 1.51x | 1.56x | **1.31x** | 1.33x | 1.68x |
+| fra_Latn | 1.47x | 1.61x | 1.60x | 1.55x | 1.58x | 1.37x | 1.41x | **1.20x** |
+| spa_Latn | 1.45x | 1.54x | 1.54x | 1.50x | 1.52x | 1.32x | 1.30x | **1.21x** |
+| ind_Latn | 1.76x | 1.55x | 1.54x | 1.35x | 1.54x | 1.25x | 1.15x | **0.96x** |
+| zho_Hans | 1.98x | 1.87x | 1.28x | 0.94x | 1.00x | 1.25x | 1.08x | **0.91x** |
+| eng_Latn | **1.00x** | **1.00x** | **1.00x** | **1.00x** | **1.00x** | **1.00x** | **1.00x** | **1.00x** |
+
+**What stands out**
+
+1. **Low-resource scripts pay the most.** Burmese costs 11.6x on GPT-4's tokenizer, 3.2x on
+   GPT-4o's and 2.4x on Gemma-3. Khmer and Amharic are similar.
+2. **The tokenizer matters more than the language.** Tamil ranges from 1.28x (BLOOM) to 7.65x
+   (Llama-3.1). Vietnamese ranges from 1.26x to 2.91x.
+3. **Newer is not uniformly better.** Qwen3 is cheap for Chinese (1.00x) but expensive for Hindi
+   (4.42x vs 1.31x on Gemma-3). DeepSeek-V3 costs 2.12x on Vietnamese vs 1.39x on Llama-3.1.
+4. **Llama-3.1 matches GPT-4 almost exactly** on many languages. Its vocabulary is built on top
+   of `cl100k_base`.
+
+Reproduce: `tokentax measure --corpus <flores200_dataset/devtest> --langs ... -t ...` (the exact
+language and tokenizer lists are the columns of the CSV).
+
+## Results: the hidden cost of NFD text
+
+Identical text, NFD instead of NFC (FLORES-200 devtest). NFD is what you often get from text
+copied out of PDFs or produced on macOS. Each cell is the extra tokens you pay:
+
+| Language | GPT-4 (cl100k) | GPT-4o (o200k) | Llama-3.1 | Qwen3 | Gemma-3 |
+|---|---:|---:|---:|---:|---:|
+| deu_Latn | +11% | +12% | +7% | +0% | +11% |
+| fra_Latn | +15% | +20% | +14% | +0% | +21% |
+| hin_Deva | +0% | +0% | +0% | +0% | +0% |
+| kor_Hang | +428% | +799% | +741% | +0% | +254% |
+| tha_Thai | +0% | +0% | +0% | +0% | +0% |
+| tur_Latn | +26% | +29% | +31% | +0% | +32% |
+| vie_Latn | +92% | +154% | +170% | +0% | +124% |
+
+- Vietnamese text in NFD costs **1.9x to 2.7x** the tokens. Korean Hangul in NFD is split into
+  individual jamo and costs **up to 9x**.
+- Qwen3 is immune because its tokenizer applies NFC internally. None of the other four tested
+  tokenizers do, so normalizing before you send (`tokentax normalize`) costs nothing and can
+  halve the bill for affected text.
+- Caveat: NFC is not guaranteed to *reduce* tokens. Devanagari letters with nukta are Unicode
+  composition exclusions, so NFC decomposes them. On FLORES Hindi this moved counts by only
+  ±0.3%.
+
+Reproduce: `python scripts/nfd_penalty.py <flores200_dataset/devtest>`.
+
+## Measuring on FLORES-200 or your own data
+
+`--corpus` accepts any directory of line-aligned files named `<lang>.<anything>`: line *i* of
+every file is the same sentence. This matches the layout of
+[FLORES-200](https://github.com/facebookresearch/flores/tree/main/flores200) `dev/` and
+`devtest/` folders (CC BY-SA 4.0), so you can point at them directly:
+
+```bash
+tokentax measure --corpus flores200_dataset/devtest \
+  --langs vie_Latn tha_Thai hin_Deva mya_Mymr amh_Ethi \
+  -t tiktoken:o200k_base -t hf:Qwen/Qwen2.5-7B --format csv > results.csv
+```
+
+## Python API
+
+```python
+from tokentax import corpus, measure, normalize, report, tokenizers
+
+clean = normalize.normalize_text(user_prompt)  # NFC + strip zero-width junk
+issues = normalize.inspect_text(user_prompt)  # what would change, and why
+
+data = corpus.load_sample()  # or corpus.load_parallel_dir(path)
+counters = [tokenizers.load_counter("tiktoken:o200k_base")]
+results = measure.measure(data, counters, pivot="eng_Latn")
+print(report.to_markdown(results))
+```
+
+## What `normalize` does and doesn't do
+
+- **NFC composition.** Text copied from PDFs or macOS is often NFD: `ệ` becomes `e` + two
+  combining marks, and Korean syllables split into jamo. See the NFD results above.
+- **Removes** zero-width space, stray BOMs, soft hyphens and word joiners.
+- **Keeps** ZWJ/ZWNJ (U+200D/U+200C). They change meaning in Persian, Indic scripts and emoji.
+- It never translates or rewrites your text.
+
+## Roadmap
+
+- [x] `measure`: per-language token parity across tokenizers
+- [x] `inspect` / `normalize`: Unicode hygiene
+- [ ] `price`: convert parity into $ per 1M words using provider price tables
+- [ ] `route`: pick the cheapest model for a given language by *effective* price
+- [ ] `strategies`: benchmark English instructions / English reasoning vs native-language
+      prompts, measuring both token savings and accuracy loss per language
+
+## Background
+
+- Petrov et al., *Language Model Tokenizers Introduce Unfairness Between Languages*, NeurIPS 2023.
+- Ahia et al., *Do All Languages Cost the Same? Tokenization in the Era of Commercial Language
+  Models*, EMNLP 2023.
+
+## Development
+
+```bash
+uv venv && uv pip install -e ".[dev,all]"
+pytest --cov=tokentax
+ruff check . && ruff format --check .
+mypy src --ignore-missing-imports
+```
+
+## License
+
+MIT
