@@ -10,8 +10,8 @@ and language, and fixes the cheap part of it (Unicode hygiene) for you.
 ## Install
 
 ```bash
-pip install "tokentax[all]"        # tiktoken + Hugging Face tokenizers
-pip install tokentax               # core only (no tokenizer backends)
+pip install "tokentax[all]"        # tiktoken + Hugging Face + OpenAI + Anthropic SDKs
+pip install tokentax               # core only (no external dependencies)
 ```
 
 ## Quick start
@@ -25,6 +25,13 @@ tokentax inspect prompts/*.txt
 
 # Fix them: NFC composition + removal of zero-width junk
 tokentax normalize prompt.txt -o prompt.clean.txt
+
+# Optimize Vietnamese input losslessly (NFC + whitespace + punctuation + ALL-CAPS + JSON->TSV)
+tokentax optimize prompt.txt --normalize-caps --compact-json -o prompt.opt.txt
+
+# Compare effective cost per 1M English-equivalent words & pick cheapest models for Vietnamese
+tokentax price --lang vie_Latn --providers openai google anthropic deepseek
+tokentax route --lang vie_Latn --cache-hit 0.5 --input-ratio 3 --output-ratio 1 --top 3
 ```
 
 Tokenizer specs:
@@ -118,14 +125,16 @@ reports billed tokens **and** accuracy for each, so you see the trade-off rather
 | Strategy | Instructions | Reasoning | Notes |
 |---|---|---|---|
 | `native` | item's language | item's language | baseline |
+| `native_concise` | item's language | item's language (<= 1 sentence) | pure-native output savings |
+| `native_direct` | item's language | none | pure-native lower bound |
 | `english_instructions` | English | item's language | cheaper system prompt |
 | `english_reasoning` | English | English | cheaper output too |
 | `direct` | English | none | lower bound on tokens |
 
 All strategies end with the same `ANSWER: <letter>` line, so scoring is identical. Native
 templates ship for 10 languages (`vie_Latn`, `zho_Hans`, `jpn_Jpan`, `kor_Hang`, `tha_Thai`,
-`hin_Deva`, `rus_Cyrl`, `arb_Arab`, `fra_Latn`, `ind_Latn`). For other languages `native` is
-skipped. Native-speaker review of the templates is very welcome.
+`hin_Deva`, `rus_Cyrl`, `arb_Arab`, `fra_Latn`, `ind_Latn`). For other languages native
+strategies are skipped. Native-speaker review of the templates is very welcome.
 
 ```bash
 pip install "tokentax[all]"
@@ -134,11 +143,17 @@ pip install "tokentax[all]"
 # Free: prompt-side tokens only, counted locally
 tokentax strategies --data belebele --langs vie_Latn tha_Thai --dry-run -t tiktoken:o200k_base
 
-# Paid: real billed tokens and accuracy from any OpenAI-compatible API
+# Pure-Vietnamese output comparison (no English switching)
 export OPENAI_API_KEY=...
-tokentax strategies --data belebele --langs vie_Latn tha_Thai --limit 100   --model gpt-4o-mini --out results/strategies.jsonl
+tokentax strategies --data belebele --langs vie_Latn --limit 100 \
+  --strategies native native_concise native_direct --model gpt-4o-mini --out results/vi.jsonl
 
-# DeepSeek, OpenRouter, vLLM, Ollama: same command, add --base-url and --api-key-env
+# Provider presets: openai, gemini, anthropic, deepseek, openrouter, ollama
+export GEMINI_API_KEY=...
+tokentax strategies --data belebele --langs vie_Latn --provider gemini --model gemini-2.5-flash
+
+export ANTHROPIC_API_KEY=...
+tokentax strategies --data belebele --langs vie_Latn --provider anthropic --model claude-haiku-4.5
 ```
 
 `--out` stores every call (including the raw model output, for auditing). Rerunning the same
@@ -170,6 +185,54 @@ templates. It is largest where the tokenizer is worst for the language (Hindi on
 The bigger lever is the **output side**: how many tokens the model spends reasoning. A dry run
 cannot measure that; a paid run (`--model ...`) can, together with the accuracy cost.
 
+## Optimizing Vietnamese input & output (100% Vietnamese)
+
+When you want to keep both input and output in Vietnamese without switching to English, savings
+come from cleaning bloated Vietnamese inputs, deduplicating RAG context, and constraining verbose
+Vietnamese replies:
+
+```bash
+# Lossless input cleanup (NFC + invisible chars + typographic punctuation + extra whitespace)
+# Optional: --normalize-caps for Vietnamese ALL-CAPS headings, --compact-json to TSV
+tokentax optimize prompt.txt --normalize-caps --compact-json -t tiktoken:o200k_base --stats
+tokentax optimize prompt.txt --normalize-caps --compact-json -o prompt.clean.txt
+```
+
+- **Fenced code safety:** `` ```...``` `` blocks are preserved verbatim (unless `--compact-json`
+  converts a flat JSON object array into shorter TSV).
+- **Safe ALL-CAPS detection:** `--normalize-caps` only converts lines with `>= 3` words containing
+  non-ASCII uppercase letters (so acronyms like `API JSON HTTP` and `TP.HCM` stay untouched).
+- **RAG & output helpers (Python API):** `optimize.dedupe_chunks` removes repeated/overlapping
+  Vietnamese RAG chunks, and `optimize.concise_vietnamese_prompt(style)` provides compact
+  100%-Vietnamese output instructions (`concise`, `bullets`, `json`, `direct`).
+
+## Effective pricing & routing (`price` / `route`)
+
+Raw $/1M-token price tables assume English. `tokentax price` and `tokentax route` multiply
+provider prices by measured FLORES-200 parity (`DEFAULT_TOKENS_PER_WORD = 1.33`) to estimate
+cost per **1M English-equivalent words** in your target language:
+
+```bash
+tokentax price --lang vie_Latn --providers openai google anthropic deepseek
+tokentax route --lang vie_Latn --cache-hit 0.5 --input-ratio 3 --output-ratio 1 --top 3
+tokentax price --lang vie_Latn --currency VND --fx-rate 25000
+```
+
+Indicative `vie_Latn` output (override bundled reference rates anytime with `--prices my_prices.json`):
+
+| Model | Provider | Tokenizer | Parity | Tax | In / 1M words | Out / 1M words | Blended |
+|---|---|---|---:|---:|---:|---:|---:|
+| gpt-4o-mini | openai | tiktoken:o200k_base | 1.49x | +49% | \$0.30 | \$1.19 | \$1.49 |
+| deepseek-chat | deepseek | hf:deepseek-ai/DeepSeek-V3 | 2.12x | +112% | \$0.76 | \$3.10 | \$3.86 |
+| gpt-4.1-mini | openai | tiktoken:o200k_base | 1.49x | +49% | \$0.79 | \$3.17 | \$3.96 |
+| gemini-2.5-flash | google | hf:unsloth/gemma-3-4b-it* | 1.37x* | +37% | \$0.55 | \$4.56 | \$5.11 |
+| claude-haiku-4.5 | anthropic | tiktoken:cl100k_base* | 2.44x* | +144% | \$3.25 | \$16.25 | \$19.50 |
+| gemini-2.5-pro | google | hf:unsloth/gemma-3-4b-it* | 1.37x* | +37% | \$2.28 | \$18.24 | \$20.52 |
+| gpt-4o | openai | tiktoken:o200k_base | 1.49x | +49% | \$4.95 | \$19.81 | \$24.77 |
+| claude-sonnet-4 | anthropic | tiktoken:cl100k_base* | 2.44x* | +144% | \$9.75 | \$48.76 | \$58.51 |
+
+*\*Proxy tokenizer from FLORES-200 (proprietary API tokenizer not published locally).*
+
 ## Measuring on FLORES-200 or your own data
 
 `--corpus` accepts any directory of line-aligned files named `<lang>.<anything>`: line *i* of
@@ -186,10 +249,15 @@ tokentax measure --corpus flores200_dataset/devtest \
 ## Python API
 
 ```python
-from tokentax import corpus, measure, normalize, report, tokenizers
+from tokentax import corpus, measure, normalize, optimize, pricing, report, tokenizers
 
 clean = normalize.normalize_text(user_prompt)  # NFC + strip zero-width junk
 issues = normalize.inspect_text(user_prompt)  # what would change, and why
+opt = optimize.optimize_with_report(user_prompt, normalize_caps=True, compact_json=True)
+chunks = optimize.dedupe_chunks(rag_chunks)
+concise_inst = optimize.concise_vietnamese_prompt("concise")
+
+cheapest = pricing.route_cheapest("vie_Latn", pricing.load_prices(), pricing.load_parity_table())
 
 data = corpus.load_sample()  # or corpus.load_parallel_dir(path)
 counters = [tokenizers.load_counter("tiktoken:o200k_base")]
@@ -208,11 +276,11 @@ print(report.to_markdown(results))
 ## Roadmap
 
 - [x] `measure`: per-language token parity across tokenizers
-- [x] `inspect` / `normalize`: Unicode hygiene
-- [ ] `price`: convert parity into $ per 1M words using provider price tables
-- [ ] `route`: pick the cheapest model for a given language by *effective* price
-- [x] `strategies`: English instructions / English reasoning vs native-language prompts,
-      measuring token savings and accuracy per language
+- [x] `inspect` / `normalize` / `optimize`: Unicode hygiene, lossless cleanup, RAG dedupe
+- [x] `price`: convert parity into $ per 1M words using provider price tables
+- [x] `route`: pick the cheapest model for a given language by *effective* price
+- [x] `strategies`: native (`native`, `native_concise`, `native_direct`) and English prompt
+      strategies across OpenAI, Gemini, Anthropic, DeepSeek, OpenRouter, and Ollama
 - [ ] publish `strategies` results across models and languages
 
 ## Background

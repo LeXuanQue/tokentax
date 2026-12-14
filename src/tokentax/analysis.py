@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from statistics import mean
 
 from tokentax.evaluate import CallRecord
-from tokentax.prompts import STRATEGIES
+from tokentax.prompts import ALL_STRATEGIES
 
 _ANSWER_MARKER = re.compile(
     r"\*{0,2}ANSWER\s*[:：]\s*[\(\[*\s]*[A-D]\b[\)\]*]*\.?",
@@ -363,7 +363,7 @@ def analyze(records: Iterable[CallRecord]) -> tuple[StrategyAnalysis, ...]:
     groups: dict[tuple[str, str], list[CallRecord]] = {}
     for record in records:
         groups.setdefault((record.lang, record.strategy), []).append(record)
-    order = {s: i for i, s in enumerate(STRATEGIES)}
+    order = {s: i for i, s in enumerate(ALL_STRATEGIES)}
     return tuple(
         StrategyAnalysis(
             lang=lang,
@@ -501,7 +501,7 @@ def audit_records(records: Iterable[CallRecord]) -> DatasetAudit:
         seen_keys.add(record.key)
         by_lang[record.lang] = by_lang.get(record.lang, 0) + 1
         by_strategy[record.strategy] = by_strategy.get(record.strategy, 0) + 1
-    order = {s: i for i, s in enumerate(STRATEGIES)}
+    order = {s: i for i, s in enumerate(ALL_STRATEGIES)}
     return DatasetAudit(
         total=total,
         unique_keys=len(seen_keys),

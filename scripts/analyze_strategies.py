@@ -71,7 +71,11 @@ def _audit_section(records: Sequence[CallRecord], lang: str) -> str:
         flags: list[str] = []
         if r.predicted is None:
             flags.append("parse_fail")
-        if r.strategy in ("native", "english_instructions") and is_english_reasoning(r.output_text):
+        if r.strategy in (
+            "native",
+            "native_concise",
+            "english_instructions",
+        ) and is_english_reasoning(r.output_text):
             flags.append("english_reasoning")
         elif (
             r.strategy == "english_reasoning"

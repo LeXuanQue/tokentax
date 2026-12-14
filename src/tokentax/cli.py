@@ -1,4 +1,4 @@
-"""Command line interface: ``tokentax measure | inspect | normalize``."""
+"""Command line interface for ``tokentax``."""
 
 from __future__ import annotations
 
@@ -11,12 +11,38 @@ from tokentax import strategy_cli
 from tokentax.corpus import ParallelCorpus, load_parallel_dir, load_sample
 from tokentax.measure import DEFAULT_PIVOT, measure
 from tokentax.normalize import inspect_text, normalize_text
+from tokentax.optimize import optimize_with_report
+from tokentax.pricing import (
+    estimate_prices,
+    load_parity_table,
+    load_prices,
+    prices_csv,
+    prices_markdown,
+    route_cheapest,
+)
 from tokentax.report import to_csv, to_markdown
 from tokentax.tokenizers import load_counter
 
 EXIT_OK = 0
 EXIT_ISSUES = 1
 EXIT_USAGE = 2
+
+
+def _add_pricing_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--lang", default="vie_Latn", help="Target language code (default: vie_Latn)"
+    )
+    parser.add_argument("--measurements", type=Path, help="Optional CSV from `tokentax measure`")
+    parser.add_argument("--prices", type=Path, help="Optional JSON file of model prices")
+    parser.add_argument("--providers", nargs="+", help="Filter by provider names")
+    parser.add_argument("--cache-hit", type=float, default=0.0, help="Prompt cache hit rate 0..1")
+    parser.add_argument("--input-ratio", type=float, default=1.0, help="Input weight in blend")
+    parser.add_argument("--output-ratio", type=float, default=1.0, help="Output weight in blend")
+    parser.add_argument("--currency", default="USD", help="Display currency (e.g. USD, VND)")
+    parser.add_argument(
+        "--fx-rate", type=float, default=1.0, help="Multiplier from USD to currency"
+    )
+    parser.add_argument("--format", choices=("md", "csv"), default="md")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -46,6 +72,29 @@ def _build_parser() -> argparse.ArgumentParser:
     n.add_argument("-o", "--output", type=Path, help="Defaults to stdout")
     n.add_argument("--form", default="NFC")
     n.add_argument("--keep-invisible", action="store_true")
+
+    o = sub.add_parser("optimize", help="Losslessly optimize Vietnamese/text input to save tokens")
+    o.add_argument("input", type=Path)
+    o.add_argument("-o", "--output", type=Path, help="Defaults to stdout")
+    o.add_argument("-t", "--tokenizer", default="bytes", help="Tokenizer spec for stats")
+    o.add_argument(
+        "--normalize-caps",
+        action="store_true",
+        help="Convert non-ASCII ALL-CAPS lines (e.g. Vietnamese headings) to sentence case",
+    )
+    o.add_argument(
+        "--compact-json",
+        action="store_true",
+        help="Compact flat JSON object arrays into TSV when strictly shorter",
+    )
+    o.add_argument("--stats", action="store_true", help="Print token savings report only")
+
+    p = sub.add_parser("price", help="Estimate effective cost per 1M English-equivalent words")
+    _add_pricing_args(p)
+
+    r = sub.add_parser("route", help="Pick the cheapest models for a language by effective cost")
+    _add_pricing_args(r)
+    r.add_argument("--top", type=int, default=3, help="Number of cheapest models to return")
 
     strategy_cli.add_parser(sub)
     return parser
@@ -92,10 +141,85 @@ def _run_normalize(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _format_optimize_stats(path: Path, tokenizer_name: str, report: object) -> str:
+    from tokentax.optimize import OptimizeReport
+
+    assert isinstance(report, OptimizeReport)
+    return (
+        f"{path} ({tokenizer_name}): {report.tokens_before} -> {report.tokens_after} tokens "
+        f"({report.savings_pct:.1f}% saved); chars {report.chars_before} -> {report.chars_after}; "
+        f"nfd_fixed={report.nfd_fixed}, invisibles={report.invisibles_removed}, "
+        f"punctuation={report.punctuation_normalized}, whitespace={report.whitespace_collapsed}, "
+        f"all_caps_lines={report.all_caps_lines}, caps_normalized={report.caps_normalized}, "
+        f"json_compacted={report.json_compacted}"
+    )
+
+
+def _run_optimize(args: argparse.Namespace) -> int:
+    text = args.input.read_text(encoding="utf-8")
+    counter = load_counter(args.tokenizer)
+    report = optimize_with_report(
+        text,
+        counter,
+        normalize_caps=args.normalize_caps,
+        compact_json=args.compact_json,
+    )
+    stats = _format_optimize_stats(args.input, counter.name, report)
+    if args.stats:
+        print(stats)
+        return EXIT_OK
+    if args.output:
+        args.output.write_text(report.text, encoding="utf-8")
+        print(stats, file=sys.stderr)
+    else:
+        sys.stdout.write(report.text)
+    return EXIT_OK
+
+
+def _run_price(args: argparse.Namespace) -> int:
+    prices = load_prices(args.prices)
+    parity_table = load_parity_table(args.measurements)
+    rows = estimate_prices(
+        args.lang,
+        prices,
+        parity_table,
+        cache_hit_rate=args.cache_hit,
+        input_ratio=args.input_ratio,
+        output_ratio=args.output_ratio,
+        providers=args.providers,
+        currency=args.currency,
+        fx_rate=args.fx_rate,
+    )
+    sys.stdout.write(prices_csv(rows) if args.format == "csv" else prices_markdown(rows))
+    return EXIT_OK
+
+
+def _run_route(args: argparse.Namespace) -> int:
+    prices = load_prices(args.prices)
+    parity_table = load_parity_table(args.measurements)
+    rows = route_cheapest(
+        args.lang,
+        prices,
+        parity_table,
+        top=args.top,
+        cache_hit_rate=args.cache_hit,
+        input_ratio=args.input_ratio,
+        output_ratio=args.output_ratio,
+        providers=args.providers,
+        currency=args.currency,
+        fx_rate=args.fx_rate,
+    )
+    sys.stdout.write(prices_csv(rows) if args.format == "csv" else prices_markdown(rows))
+    return EXIT_OK
+
+
 _COMMANDS = {
     "measure": _run_measure,
     "inspect": _run_inspect,
     "normalize": _run_normalize,
+    "optimize": _run_optimize,
+    "price": _run_price,
+    "route": _run_route,
     "strategies": strategy_cli.run,
 }
 

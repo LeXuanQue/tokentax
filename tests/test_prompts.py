@@ -85,3 +85,31 @@ def test_strategies_for_drops_native_when_no_template():
 def test_native_templates_cover_core_languages():
     for lang in ("vie_Latn", "zho_Hans", "jpn_Jpan", "kor_Hang", "tha_Thai", "hin_Deva"):
         assert lang in NATIVE_TEMPLATES
+
+
+def test_native_concise_and_direct_keep_all_content_in_native_language():
+    from tokentax.prompts import ALL_STRATEGIES
+
+    assert "native_concise" in ALL_STRATEGIES
+    assert "native_direct" in ALL_STRATEGIES
+
+    concise = _text(build_messages(ITEM, "native_concise"))
+    assert "Đoạn văn" in concise
+    assert "tối đa 1 câu" in concise
+    assert "Passage" not in concise
+    assert "ANSWER: <" in concise.splitlines()[-1]
+
+    direct = _text(build_messages(ITEM, "native_direct"))
+    assert "Đoạn văn" in direct
+    assert "không giải thích" in direct
+    assert "Passage" not in direct
+    assert "ANSWER: <" in direct.splitlines()[-1]
+
+    for lang in NATIVE_TEMPLATES:
+        sample = MCQItem("x#1", lang, "p", "q", ("a", "b", "c", "d"), "A")
+        for strategy in ("native_concise", "native_direct"):
+            (msg,) = build_messages(sample, strategy)
+            assert "ANSWER: <" in msg.content.splitlines()[-1]
+
+    assert "native_concise" not in strategies_for("zul_Latn", ALL_STRATEGIES)
+    assert "native_direct" not in strategies_for("zul_Latn", ALL_STRATEGIES)
