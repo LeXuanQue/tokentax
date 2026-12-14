@@ -41,6 +41,8 @@ Tokenizer specs:
 | `bytes` | `bytes` | UTF-8 bytes (baseline, no dependency) |
 | `tiktoken:<encoding>` | `tiktoken:o200k_base` | OpenAI encodings |
 | `hf:<model id>` | `hf:Qwen/Qwen2.5-7B` | Any Hugging Face repo with a `tokenizer.json` |
+| `gemini:<model id>` | `gemini:gemini-2.5-flash` | Google `countTokens` API (uses `GEMINI_API_KEY`) |
+| `anthropic:<model id>` | `anthropic:claude-haiku-4.5` | Anthropic `count_tokens` API (uses `ANTHROPIC_API_KEY`) |
 
 Gated models (Llama, Gemma) need `huggingface-cli login` first.
 
@@ -196,15 +198,22 @@ Vietnamese replies:
 # Optional: --normalize-caps for Vietnamese ALL-CAPS headings, --compact-json to TSV
 tokentax optimize prompt.txt --normalize-caps --compact-json -t tiktoken:o200k_base --stats
 tokentax optimize prompt.txt --normalize-caps --compact-json -o prompt.clean.txt
+
+# Vietnamese-aware BM25 + bigram RAG context pruning within a token budget
+tokentax rag docs/*.txt --query "chính sách bảo hành hoàn tiền" --max-tokens 600 --stats
+
+# Detect dynamic timestamps/UUIDs/request IDs that break prompt KV caching
+tokentax cache-check system_prompt.txt
 ```
 
 - **Fenced code safety:** `` ```...``` `` blocks are preserved verbatim (unless `--compact-json`
   converts a flat JSON object array into shorter TSV).
 - **Safe ALL-CAPS detection:** `--normalize-caps` only converts lines with `>= 3` words containing
   non-ASCII uppercase letters (so acronyms like `API JSON HTTP` and `TP.HCM` stay untouched).
-- **RAG & output helpers (Python API):** `optimize.dedupe_chunks` removes repeated/overlapping
-  Vietnamese RAG chunks, and `optimize.concise_vietnamese_prompt(style)` provides compact
-  100%-Vietnamese output instructions (`concise`, `bullets`, `json`, `direct`).
+- **RAG pruning & runtime middleware:** `rag.pack_rag_context` cleans, deduplicates, and ranks
+  Vietnamese sentences under `max_tokens` (preserving `TP.HCM`, `Điều 1.`, `3.5`), while
+  `middleware.OptimizingClient` wraps any OpenAI/Gemini/Claude `ChatClient` to apply lossless
+  cleanup, `optimize.concise_vietnamese_prompt(style)`, and cache-prefix warnings automatically.
 
 ## Effective pricing & routing (`price` / `route`)
 
@@ -249,13 +258,27 @@ tokentax measure --corpus flores200_dataset/devtest \
 ## Python API
 
 ```python
-from tokentax import corpus, measure, normalize, optimize, pricing, report, tokenizers
+from tokentax import (
+    corpus,
+    llm,
+    measure,
+    middleware,
+    normalize,
+    optimize,
+    pricing,
+    rag,
+    report,
+    tokenizers,
+)
 
 clean = normalize.normalize_text(user_prompt)  # NFC + strip zero-width junk
 issues = normalize.inspect_text(user_prompt)  # what would change, and why
 opt = optimize.optimize_with_report(user_prompt, normalize_caps=True, compact_json=True)
-chunks = optimize.dedupe_chunks(rag_chunks)
-concise_inst = optimize.concise_vietnamese_prompt("concise")
+packed = rag.pack_rag_context("chính sách bảo hành", rag_chunks, max_tokens=400)
+client = middleware.OptimizingClient(
+    llm.create_client("gemini-2.5-flash", provider="gemini"),
+    output_style="concise",
+)
 
 cheapest = pricing.route_cheapest("vie_Latn", pricing.load_prices(), pricing.load_parity_table())
 
