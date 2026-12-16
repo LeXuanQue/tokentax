@@ -5,15 +5,26 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast
 
 from tokentax import strategy_cli
 from tokentax.corpus import ParallelCorpus, load_parallel_dir, load_sample
+from tokentax.llm import (
+    EFFORT_LEVELS,
+    PROVIDER_PRESETS,
+    ChatClient,
+    ChatMessage,
+    Completion,
+    DryRunClient,
+    create_client,
+)
 from tokentax.measure import DEFAULT_PIVOT, measure
-from tokentax.middleware import audit_cache_prefix
+from tokentax.middleware import OptimizingClient, audit_cache_prefix
 from tokentax.normalize import inspect_text, normalize_text
-from tokentax.optimize import optimize_with_report
+from tokentax.optimize import OutputStyle, optimize_with_report
 from tokentax.pricing import (
     estimate_prices,
     load_parity_table,
@@ -31,6 +42,21 @@ EXIT_ISSUES = 1
 EXIT_USAGE = 2
 
 _PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n+")
+_ASK_STYLES = ("concise", "bullets", "json", "direct", "none")
+
+
+class _DryRunRecorder:
+    def __init__(self, inner: DryRunClient) -> None:
+        self._inner = inner
+        self.messages: tuple[ChatMessage, ...] = ()
+
+    @property
+    def model(self) -> str:
+        return self._inner.model
+
+    def complete(self, messages: Sequence[ChatMessage], max_tokens: int) -> Completion:
+        self.messages = tuple(messages)
+        return self._inner.complete(messages, max_tokens)
 
 
 def _add_pricing_args(parser: argparse.ArgumentParser) -> None:
@@ -53,6 +79,27 @@ def _add_pricing_args(parser: argparse.ArgumentParser) -> None:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tokentax", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+
+    d = sub.add_parser("demo", help="Run a zero-config offline Vietnamese savings demo")
+    d.add_argument("-t", "--tokenizer", default="bytes", help="Tokenizer spec (default: bytes)")
+
+    a = sub.add_parser("ask", help="Send an optimized Vietnamese/multilingual prompt to an LLM")
+    a.add_argument("prompt", help="User question or prompt")
+    a.add_argument("--context", nargs="+", type=Path, help="Optional RAG context text files")
+    a.add_argument("--max-context-tokens", type=int, help="Token budget for RAG context pruning")
+    a.add_argument("--system", help="Optional system prompt")
+    a.add_argument("--style", choices=_ASK_STYLES, default="concise")
+    a.add_argument("--normalize-caps", action="store_true")
+    a.add_argument("--compact-json", action="store_true")
+    a.add_argument("--provider", choices=sorted(PROVIDER_PRESETS))
+    a.add_argument("--model", help="Model ID (e.g. gemini-4-neon, claude-opus-5-5, gpt-4o-mini)")
+    a.add_argument("--base-url", help="Override API base URL")
+    a.add_argument("--api-key-env", help="Override API key environment variable name")
+    a.add_argument("--effort", choices=EFFORT_LEVELS, help="Thinking/reasoning effort level")
+    a.add_argument("--max-tokens", type=int, default=1024)
+    a.add_argument("--dry-run", action="store_true", help="Preview optimized prompt & token stats")
+    a.add_argument("-t", "--tokenizer", default="bytes", help="Tokenizer spec for stats/dry-run")
+    a.add_argument("--stats", action="store_true", help="Print token savings stats to stderr")
 
     m = sub.add_parser("measure", help="Token cost of each language relative to the pivot")
     m.add_argument("--corpus", default="sample", help="'sample' or a directory of <lang>.* files")
@@ -79,7 +126,8 @@ def _build_parser() -> argparse.ArgumentParser:
     n.add_argument("--keep-invisible", action="store_true")
 
     o = sub.add_parser("optimize", help="Losslessly optimize Vietnamese/text input to save tokens")
-    o.add_argument("input", type=Path)
+    o.add_argument("input", nargs="?", help="Input file path, '-' or omit for stdin")
+    o.add_argument("--text", help="Inline text to optimize instead of reading a file")
     o.add_argument("-o", "--output", type=Path, help="Defaults to stdout")
     o.add_argument("-t", "--tokenizer", default="bytes", help="Tokenizer spec for stats")
     o.add_argument(
@@ -106,7 +154,8 @@ def _build_parser() -> argparse.ArgumentParser:
     rag.add_argument("--stats", action="store_true", help="Print pruning savings report only")
 
     cc = sub.add_parser("cache-check", help="Detect dynamic values that bust prompt KV caching")
-    cc.add_argument("files", nargs="+", type=Path)
+    cc.add_argument("files", nargs="*", type=Path, help="File paths (or omit for stdin)")
+    cc.add_argument("--text", help="Inline prompt text to audit")
     cc.add_argument("--prefix-chars", type=int, default=400)
 
     p = sub.add_parser("price", help="Estimate effective cost per 1M English-equivalent words")
@@ -123,6 +172,121 @@ def _build_parser() -> argparse.ArgumentParser:
 def _load_corpus(source: str, langs: Sequence[str] | None, pivot: str) -> ParallelCorpus:
     wanted = None if langs is None else list(dict.fromkeys([pivot, *langs]))
     return load_sample(wanted) if source == "sample" else load_parallel_dir(source, wanted)
+
+
+def _run_demo(args: argparse.Namespace) -> int:
+    counter = load_counter(args.tokenizer)
+    sample_input = (
+        unicodedata.normalize(
+            "NFD", "## QUYẾT ĐỊNH VỀ VIỆC\u200b  BAN HÀNH\u00a0“QUY ĐỊNH MỚI”\n\n\n"
+        )
+        + unicodedata.normalize("NFD", "Áp   dụng  cho   các  tổ   chức   tại   Việt   Nam…\n\n")
+        + '```json\n[\n  {"ma": "HN", "ten": "Hà Nội"},\n  {"ma": "SG", "ten": "TP.HCM"}\n]\n```\n'
+    )
+    opt = optimize_with_report(sample_input, counter, normalize_caps=True, compact_json=True)
+
+    rag_chunks = (
+        unicodedata.normalize(
+            "NFD",
+            "Điều 1. Chính sách vận chuyển áp dụng toàn quốc. "
+            "Phí giao hàng nội thành Hà Nội là 30.000 đồng.",
+        ),
+        "Điều 2. Chính sách bảo hành và hoàn tiền áp dụng trong 30 ngày kể từ ngày nhận hàng. "
+        "Khách hàng được hoàn tiền 100% nếu sản phẩm bị lỗi kỹ thuật.",
+        "Lịch sử thành lập công ty tại TP.HCM từ năm 2010 với căng tin riêng cho nhân viên.",
+    )
+    rag_rep = pack_rag_context(
+        "chính sách bảo hành hoàn tiền",
+        rag_chunks,
+        max_tokens=190,
+        counter=counter,
+    )
+
+    bad_sys = "request_id=req-42 | 2026-12-16T03:00:00Z\nBạn là trợ lý CSKH tiếng Việt."
+    cache_rep = audit_cache_prefix(bad_sys)
+    cheapest = route_cheapest("vie_Latn", load_prices(), load_parity_table(), top=5)
+
+    lines = [
+        f"1. Input optimization ({counter.name}): "
+        f"{opt.tokens_before} -> {opt.tokens_after} tokens ({opt.savings_pct:.1f}% saved)",
+        f"2. Vietnamese RAG pruning ({counter.name}): "
+        f"{rag_rep.tokens_before} -> {rag_rep.tokens_after} tokens "
+        f"({rag_rep.savings_pct:.1f}% saved)",
+        f"   Kept: {rag_rep.text.replace(chr(10), ' ')}",
+        f"3. Prompt cache check: {len(cache_rep.issues)} issue(s) -> "
+        + ", ".join(f"{issue.kind} ({issue.match})" for issue in cache_rep.issues),
+        "4. Effective Vietnamese pricing (top 5 cheapest):",
+        prices_markdown(cheapest).rstrip("\n"),
+    ]
+    sys.stdout.write("\n".join(lines) + "\n")
+    return EXIT_OK
+
+
+def _run_ask(args: argparse.Namespace) -> int:
+    counter = load_counter(args.tokenizer)
+    style = None if args.style == "none" else cast(OutputStyle, args.style)
+    chunks = (
+        [
+            block
+            for path in args.context
+            for block in _PARAGRAPH_SPLIT_RE.split(path.read_text(encoding="utf-8"))
+            if block.strip()
+        ]
+        if args.context
+        else None
+    )
+
+    recorder: _DryRunRecorder | None = None
+    if args.dry_run:
+        recorder = _DryRunRecorder(DryRunClient(counter))
+        inner: ChatClient = recorder
+    else:
+        if not args.model:
+            raise ValueError("Pass --model (or --dry-run)")
+        inner = create_client(
+            args.model,
+            provider=args.provider,
+            base_url=args.base_url,
+            api_key_env=args.api_key_env,
+            effort=args.effort,
+        )
+
+    client = OptimizingClient(
+        inner,
+        output_style=style,
+        normalize_caps=args.normalize_caps,
+        compact_json=args.compact_json,
+        counter=counter,
+    )
+    reply = client.ask(
+        args.prompt,
+        system=args.system,
+        context=chunks,
+        max_context_tokens=args.max_context_tokens,
+        max_tokens=args.max_tokens,
+    )
+
+    if recorder is not None:
+        for msg in recorder.messages:
+            sys.stdout.write(f"[{msg.role}]\n{msg.content}\n\n")
+        st = client.stats
+        print(
+            f"dry-run ({counter.name}): {st.input_tokens_before} -> {st.input_tokens_after} "
+            f"tokens ({st.input_savings_pct:.1f}% saved); cache_warnings={st.cache_warnings}"
+        )
+        return EXIT_OK
+
+    if reply.text:
+        sys.stdout.write(reply.text + ("" if reply.text.endswith("\n") else "\n"))
+    if args.stats:
+        st = client.stats
+        print(
+            f"stats ({counter.name}): input {st.input_tokens_before} -> {st.input_tokens_after} "
+            f"({st.input_savings_pct:.1f}% saved); billed in={st.billed_input_tokens}, "
+            f"out={st.billed_output_tokens}; cache_warnings={st.cache_warnings}",
+            file=sys.stderr,
+        )
+    return EXIT_OK
 
 
 def _run_measure(args: argparse.Namespace) -> int:
@@ -161,12 +325,12 @@ def _run_normalize(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _format_optimize_stats(path: Path, tokenizer_name: str, report: object) -> str:
+def _format_optimize_stats(label: str, tokenizer_name: str, report: object) -> str:
     from tokentax.optimize import OptimizeReport
 
     assert isinstance(report, OptimizeReport)
     return (
-        f"{path} ({tokenizer_name}): {report.tokens_before} -> {report.tokens_after} tokens "
+        f"{label} ({tokenizer_name}): {report.tokens_before} -> {report.tokens_after} tokens "
         f"({report.savings_pct:.1f}% saved); chars {report.chars_before} -> {report.chars_after}; "
         f"nfd_fixed={report.nfd_fixed}, invisibles={report.invisibles_removed}, "
         f"punctuation={report.punctuation_normalized}, whitespace={report.whitespace_collapsed}, "
@@ -176,7 +340,16 @@ def _format_optimize_stats(path: Path, tokenizer_name: str, report: object) -> s
 
 
 def _run_optimize(args: argparse.Namespace) -> int:
-    text = args.input.read_text(encoding="utf-8")
+    if args.text is not None and args.input is not None:
+        raise ValueError("Pass either an input path or --text, not both")
+    if args.text is not None:
+        label, text = "<text>", args.text
+    elif args.input is None or args.input == "-":
+        label, text = "<stdin>", sys.stdin.read()
+    else:
+        label = str(args.input)
+        text = Path(args.input).read_text(encoding="utf-8")
+
     counter = load_counter(args.tokenizer)
     report = optimize_with_report(
         text,
@@ -184,7 +357,7 @@ def _run_optimize(args: argparse.Namespace) -> int:
         normalize_caps=args.normalize_caps,
         compact_json=args.compact_json,
     )
-    stats = _format_optimize_stats(args.input, counter.name, report)
+    stats = _format_optimize_stats(label, counter.name, report)
     if args.stats:
         print(stats)
         return EXIT_OK
@@ -231,18 +404,24 @@ def _run_rag(args: argparse.Namespace) -> int:
 
 
 def _run_cache_check(args: argparse.Namespace) -> int:
+    if args.text is not None and args.files:
+        raise ValueError("Pass either file paths or --text, not both")
+    if args.text is not None:
+        sources: list[tuple[str, str]] = [("<text>", args.text)]
+    elif not args.files:
+        sources = [("<stdin>", sys.stdin.read())]
+    else:
+        sources = [(str(path), path.read_text(encoding="utf-8")) for path in args.files]
+
     status = EXIT_OK
-    for path in args.files:
-        audit = audit_cache_prefix(
-            path.read_text(encoding="utf-8"),
-            prefix_chars=args.prefix_chars,
-        )
+    for label, content in sources:
+        audit = audit_cache_prefix(content, prefix_chars=args.prefix_chars)
         if audit.cache_friendly:
-            print(f"{path}: OK")
+            print(f"{label}: OK")
             continue
         status = EXIT_ISSUES
         print(
-            f"{path}: {len(audit.issues)} cache-busting issue(s) "
+            f"{label}: {len(audit.issues)} cache-busting issue(s) "
             f"in first {audit.prefix_chars_checked} chars"
         )
         for issue in audit.issues:
@@ -288,6 +467,8 @@ def _run_route(args: argparse.Namespace) -> int:
 
 
 _COMMANDS = {
+    "demo": _run_demo,
+    "ask": _run_ask,
     "measure": _run_measure,
     "inspect": _run_inspect,
     "normalize": _run_normalize,

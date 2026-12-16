@@ -15,7 +15,7 @@ from tokentax.evaluate import (
     summarize,
     summary_markdown,
 )
-from tokentax.llm import PROVIDER_PRESETS, ChatClient, DryRunClient, create_client
+from tokentax.llm import EFFORT_LEVELS, PROVIDER_PRESETS, ChatClient, DryRunClient, create_client
 from tokentax.prompts import ALL_STRATEGIES, NATIVE_STRATEGIES, NATIVE_TEMPLATES, STRATEGIES
 from tokentax.tasks import load_belebele
 from tokentax.tokenizers import load_counter
@@ -44,6 +44,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-ar
     )
     p.add_argument("--base-url", help="Override API base URL")
     p.add_argument("--api-key-env", help="Override API key environment variable name")
+    p.add_argument("--effort", choices=EFFORT_LEVELS, help="Thinking/reasoning effort level")
     p.add_argument("--max-tokens", type=int, default=1024)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--out", help="JSONL file of every call; reruns skip calls already in it")
@@ -59,6 +60,7 @@ def _client(args: argparse.Namespace) -> ChatClient:
         provider=getattr(args, "provider", None),
         base_url=args.base_url,
         api_key_env=args.api_key_env,
+        effort=getattr(args, "effort", None),
     )
 
 

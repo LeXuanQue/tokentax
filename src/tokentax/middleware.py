@@ -7,8 +7,9 @@ import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from tokentax.llm import ChatClient, ChatMessage, Completion
+from tokentax.llm import ChatClient, ChatMessage, Completion, create_client
 from tokentax.optimize import OutputStyle, concise_vietnamese_prompt, optimize_with_report
+from tokentax.rag import pack_rag_context
 from tokentax.tokenizers import TokenCounter, Utf8ByteCounter
 
 _CACHE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
@@ -231,6 +232,37 @@ class OptimizingClient:
                 self._cache_warnings += 1
         return completion
 
+    def ask(
+        self,
+        prompt: str,
+        *,
+        system: str | None = None,
+        context: Sequence[str] | None = None,
+        max_context_tokens: int | None = None,
+        max_tokens: int = 1024,
+    ) -> Completion:
+        """Send a single Vietnamese/multilingual prompt, optionally packing RAG ``context``."""
+        messages: list[ChatMessage] = []
+        if system is not None:
+            messages.append(ChatMessage("system", system))
+        user_content = prompt
+        if context:
+            if max_context_tokens is not None:
+                packed = pack_rag_context(
+                    prompt,
+                    context,
+                    max_tokens=max_context_tokens,
+                    counter=self._counter,
+                    normalize_caps=self._normalize_caps,
+                    compact_json=self._compact_json,
+                ).text
+            else:
+                packed = "\n\n".join(c for c in context if c.strip())
+            if packed:
+                user_content = f"Tài liệu tham khảo:\n{packed}\n\nCâu hỏi: {prompt}"
+        messages.append(ChatMessage("user", user_content))
+        return self.complete(messages, max_tokens)
+
     @property
     def stats(self) -> SessionStats:
         with self._lock:
@@ -243,3 +275,32 @@ class OptimizingClient:
                 nfd_calls_fixed=self._nfd_fixed,
                 cache_warnings=self._cache_warnings,
             )
+
+
+def connect(
+    model: str,
+    *,
+    provider: str | None = None,
+    base_url: str | None = None,
+    api_key_env: str | None = None,
+    effort: str | None = None,
+    output_style: OutputStyle | None = "concise",
+    normalize_caps: bool = False,
+    compact_json: bool = False,
+    counter: TokenCounter | None = None,
+) -> OptimizingClient:
+    """Create a ready-to-use ``OptimizingClient`` for OpenAI, Gemini, Claude, or local models."""
+    base = create_client(
+        model,
+        provider=provider,
+        base_url=base_url,
+        api_key_env=api_key_env,
+        effort=effort,
+    )
+    return OptimizingClient(
+        base,
+        output_style=output_style,
+        normalize_caps=normalize_caps,
+        compact_json=compact_json,
+        counter=counter,
+    )
