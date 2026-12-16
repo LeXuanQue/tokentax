@@ -12,7 +12,7 @@ from statistics import mean
 
 from tokentax.answers import extract_answer
 from tokentax.llm import ChatClient, FatalAPIError
-from tokentax.prompts import STRATEGIES, build_messages, strategies_for
+from tokentax.prompts import ALL_STRATEGIES, build_messages, strategies_for
 from tokentax.tasks import MCQItem
 
 BASELINE = "native"
@@ -145,7 +145,7 @@ def summarize(records: Iterable[CallRecord]) -> tuple[StrategySummary, ...]:
     groups: dict[tuple[str, str], list[CallRecord]] = {}
     for r in records:
         groups.setdefault((r.lang, r.strategy), []).append(r)
-    order = {s: i for i, s in enumerate(STRATEGIES)}
+    order = {s: i for i, s in enumerate(ALL_STRATEGIES)}
     return tuple(
         StrategySummary(
             lang=lang,

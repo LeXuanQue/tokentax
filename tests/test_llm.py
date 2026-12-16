@@ -93,3 +93,74 @@ def test_openai_compatible_client_passes_through_transient_errors():
 
     with pytest.raises(TimeoutError):
         OpenAICompatibleClient("m", sdk_client=sdk).complete(MESSAGES, max_tokens=8)
+
+
+class FakeAnthropicMessages:
+    def __init__(self):
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="ANSWER: B")],
+            usage=SimpleNamespace(input_tokens=15, output_tokens=3),
+        )
+
+
+def test_anthropic_client_separates_system_message_and_reads_usage():
+    from tokentax.llm import AnthropicClient
+
+    fake = FakeAnthropicMessages()
+    sdk = SimpleNamespace(messages=fake)
+    client = AnthropicClient("claude-haiku-4.5", sdk_client=sdk)
+
+    completion = client.complete(MESSAGES, max_tokens=64)
+
+    assert (completion.text, completion.input_tokens, completion.output_tokens) == (
+        "ANSWER: B",
+        15,
+        3,
+    )
+    assert fake.calls[0]["system"] == "ab"
+    assert fake.calls[0]["messages"] == [{"role": "user", "content": "é"}]
+    assert fake.calls[0]["temperature"] == 0
+
+
+def test_anthropic_client_marks_auth_errors_fatal():
+    from tokentax.llm import AnthropicClient, FatalAPIError
+
+    exc = type("AuthErr", (Exception,), {"status_code": 401})("bad anthropic key")
+    sdk = SimpleNamespace(messages=FailingCompletions(exc))
+
+    with pytest.raises(FatalAPIError):
+        AnthropicClient("claude-haiku-4.5", sdk_client=sdk).complete(MESSAGES, max_tokens=8)
+
+
+def test_create_client_uses_provider_presets(monkeypatch):
+    from tokentax.llm import PROVIDER_PRESETS, AnthropicClient, create_client
+
+    assert {"openai", "gemini", "anthropic", "deepseek", "openrouter", "ollama"} <= set(
+        PROVIDER_PRESETS
+    )
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+        create_client("gemini-2.5-flash", provider="gemini")
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
+        create_client("claude-haiku-4.5", provider="anthropic")
+
+    with pytest.raises(ValueError, match="Unknown provider"):
+        create_client("x", provider="unknown")
+
+    called = {}
+
+    def fake_make_anthropic(base_url, api_key_env):
+        called["args"] = (base_url, api_key_env)
+        return SimpleNamespace(messages=FakeAnthropicMessages())
+
+    monkeypatch.setattr(AnthropicClient, "_make_sdk_client", staticmethod(fake_make_anthropic))
+    client = create_client("claude-haiku-4.5", provider="anthropic")
+    assert isinstance(client, AnthropicClient)
+    assert called["args"] == (None, "ANTHROPIC_API_KEY")

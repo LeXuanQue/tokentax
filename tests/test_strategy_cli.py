@@ -70,3 +70,47 @@ def test_strategies_rejects_unknown_strategy(belebele_dir, capsys):
     )
 
     assert code == 2
+
+
+def test_strategies_supports_native_concise_and_native_direct_dry_run(belebele_dir, capsys):
+    code = main(
+        [
+            "strategies",
+            "--data",
+            str(belebele_dir),
+            "--langs",
+            "vie_Latn",
+            "--strategies",
+            "native",
+            "native_concise",
+            "native_direct",
+            "--dry-run",
+            "-t",
+            "bytes",
+        ]
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "native_concise" in out
+    assert "native_direct" in out
+
+
+def test_strategies_provider_preset_uses_provider_env_var(belebele_dir, monkeypatch, capsys):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    code = main(
+        [
+            "strategies",
+            "--data",
+            str(belebele_dir),
+            "--langs",
+            "vie_Latn",
+            "--provider",
+            "gemini",
+            "--model",
+            "gemini-2.5-flash",
+        ]
+    )
+
+    assert code == 2
+    assert "GEMINI_API_KEY" in capsys.readouterr().err
