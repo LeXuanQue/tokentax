@@ -10,6 +10,8 @@ from typing import Any, Literal, Protocol
 
 from tokentax.tokenizers import TokenCounter
 
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+
 
 class FatalAPIError(RuntimeError):
     """An error no retry can fix (no credits, bad key). Callers should stop the whole run."""
@@ -31,6 +33,12 @@ def _is_fatal(exc: Exception) -> bool:
     return getattr(exc, "status_code", None) in _FATAL_STATUS or bool(
         {getattr(exc, "code", None), getattr(exc, "type", None)} & _FATAL_CODES
     )
+
+
+def _validate_effort(effort: str | None) -> str | None:
+    if effort is not None and effort not in EFFORT_LEVELS:
+        raise ValueError(f"Unknown effort {effort!r}; choose from {EFFORT_LEVELS}")
+    return effort
 
 
 @dataclass(frozen=True)
@@ -112,9 +120,11 @@ class OpenAICompatibleClient:
         base_url: str | None = None,
         api_key_env: str = "OPENAI_API_KEY",
         default_api_key: str | None = None,
+        effort: str | None = None,
         sdk_client: Any = None,
     ) -> None:
         self._model = model
+        self._effort = _validate_effort(effort)
         self._client = sdk_client or self._make_sdk_client(base_url, api_key_env, default_api_key)
 
     @staticmethod
@@ -135,13 +145,16 @@ class OpenAICompatibleClient:
         return self._model
 
     def complete(self, messages: Sequence[ChatMessage], max_tokens: int) -> Completion:
+        kwargs: dict[str, Any] = {
+            "model": self._model,
+            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "max_tokens": max_tokens,
+            "temperature": 0,
+        }
+        if self._effort is not None:
+            kwargs["reasoning_effort"] = self._effort
         try:
-            response = self._client.chat.completions.create(
-                model=self._model,
-                messages=[{"role": m.role, "content": m.content} for m in messages],
-                max_tokens=max_tokens,
-                temperature=0,
-            )
+            response = self._client.chat.completions.create(**kwargs)
         except Exception as exc:
             if _is_fatal(exc):
                 raise FatalAPIError(str(exc)) from exc
@@ -163,9 +176,11 @@ class AnthropicClient:
         *,
         base_url: str | None = None,
         api_key_env: str = "ANTHROPIC_API_KEY",
+        effort: str | None = None,
         sdk_client: Any = None,
     ) -> None:
         self._model = model
+        self._effort = _validate_effort(effort)
         self._client = sdk_client or self._make_sdk_client(base_url, api_key_env)
 
     @staticmethod
@@ -198,8 +213,11 @@ class AnthropicClient:
             "model": self._model,
             "messages": chat,
             "max_tokens": max_tokens,
-            "temperature": 0,
         }
+        if self._effort is not None:
+            kwargs["output_config"] = {"effort": self._effort}
+        else:
+            kwargs["temperature"] = 0
         if system_parts:
             kwargs["system"] = "\n\n".join(system_parts)
 
@@ -229,13 +247,16 @@ def create_client(
     provider: str | None = None,
     base_url: str | None = None,
     api_key_env: str | None = None,
+    effort: str | None = None,
 ) -> ChatClient:
     """Build a ``ChatClient`` from an optional provider preset and endpoint overrides."""
+    _validate_effort(effort)
     if provider is None:
         return OpenAICompatibleClient(
             model,
             base_url=base_url,
             api_key_env=api_key_env or "OPENAI_API_KEY",
+            effort=effort,
         )
     if provider not in PROVIDER_PRESETS:
         raise ValueError(f"Unknown provider {provider!r}; choose from {sorted(PROVIDER_PRESETS)}")
@@ -243,10 +264,13 @@ def create_client(
     resolved_url = base_url if base_url is not None else preset.base_url
     resolved_env = api_key_env if api_key_env is not None else preset.api_key_env
     if preset.kind == "anthropic":
-        return AnthropicClient(model, base_url=resolved_url, api_key_env=resolved_env)
+        return AnthropicClient(
+            model, base_url=resolved_url, api_key_env=resolved_env, effort=effort
+        )
     return OpenAICompatibleClient(
         model,
         base_url=resolved_url,
         api_key_env=resolved_env,
         default_api_key=preset.default_api_key,
+        effort=effort,
     )

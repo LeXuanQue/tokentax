@@ -113,3 +113,53 @@ def test_cli_cache_check_exit_codes(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "dynamic_kv" in out
     assert "request_id=abc-123" in out
+
+
+def test_optimizing_client_ask_packs_context_and_supports_connect(monkeypatch):
+    from types import SimpleNamespace
+
+    import tokentax
+    from tokentax import connect, optimize, optimize_text, pack_rag_context, route_cheapest
+    from tokentax.llm import AnthropicClient
+
+    assert hasattr(optimize, "optimize_text")
+    assert callable(optimize_text)
+    assert callable(pack_rag_context)
+    assert callable(route_cheapest)
+    assert hasattr(tokentax, "connect")
+
+    inner = RecordingFakeClient()
+    client = OptimizingClient(inner, output_style="concise")
+    chunks = [
+        "Điều 1. Chính sách vận chuyển toàn quốc.",
+        "Điều 2. Bảo hành miễn phí 24 tháng và hoàn tiền 100%.",
+        "Thông tin lịch sử thành lập công ty tại TP.HCM.",
+    ]
+
+    reply = client.ask(
+        "thời hạn bảo hành?",
+        system="Bạn là trợ lý CSKH.",
+        context=chunks,
+        max_context_tokens=120,
+        max_tokens=200,
+    )
+    assert reply.text == "ANSWER: B"
+    sent_messages, sent_max = inner.seen[0]
+    assert sent_max == 200
+    assert sent_messages[0].role == "system"
+    assert "Không mở bài" in sent_messages[0].content
+    assert "Bảo hành miễn phí 24 tháng" in sent_messages[1].content
+    assert "lịch sử thành lập" not in sent_messages[1].content
+
+    client.ask("Xin chào")
+    assert "Xin chào" in inner.seen[1][0][-1].content
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr(
+        AnthropicClient,
+        "_make_sdk_client",
+        staticmethod(lambda *_: SimpleNamespace(messages=SimpleNamespace())),
+    )
+    connected = connect("claude-opus-5-5", provider="anthropic", effort="low")
+    assert isinstance(connected, OptimizingClient)
+    assert connected.model == "claude-opus-5-5"

@@ -1,37 +1,51 @@
 # tokentax
 
+**[Tiếng Việt](README.vi.md) | English**
+
 **Measure and reduce the "token tax" that LLMs charge for non-English languages.**
 
 Most LLM tokenizers are trained on English-heavy data. The same sentence in Hindi, Thai or
 Burmese can cost 1.2x to 16x more tokens than in English, depending on the tokenizer. That means a higher bill, slower
 responses and a shorter effective context window. `tokentax` measures that gap for any tokenizer
-and language, and fixes the cheap part of it (Unicode hygiene) for you.
+and language, and optimizes Vietnamese/multilingual prompts and RAG contexts for GPT, Gemini, and Claude.
 
 ## Install
 
 ```bash
-pip install "tokentax[all]"        # tiktoken + Hugging Face + OpenAI + Anthropic SDKs
-pip install tokentax               # core only (no external dependencies)
+# Core (zero external dependencies: demo, optimize, rag, cache-check, price, route, gemini:/anthropic: token count)
+pip install "git+https://github.com/LeXuanQue/tokentax.git"
+
+# Full (adds tiktoken, Hugging Face tokenizers, OpenAI SDK & Anthropic SDK)
+pip install "tokentax[all] @ git+https://github.com/LeXuanQue/tokentax.git"
 ```
 
-## Quick start
+## Quick start (60 seconds)
 
 ```bash
-# How much more does each language cost than English?
-tokentax measure -t tiktoken:o200k_base -t hf:Qwen/Qwen2.5-7B
+# 1. Zero-config offline Vietnamese demo (no API key required)
+tokentax demo
 
-# Find Unicode problems that silently waste tokens (exit code 1 if any)
-tokentax inspect prompts/*.txt
+# 2. Optimize Vietnamese text inline or from a file
+tokentax optimize --text "QUYẾT ĐỊNH VỀ VIỆC  BAN HÀNH…" --normalize-caps --stats
+tokentax optimize prompt.txt --normalize-caps --compact-json -o prompt.clean.txt
 
-# Fix them: NFC composition + removal of zero-width junk
-tokentax normalize prompt.txt -o prompt.clean.txt
+# 3. Ask GPT / Gemini / Claude in Vietnamese with lower thinking effort & concise output
+tokentax ask "Tóm tắt chính sách bảo hành?" --context policy.txt --max-context-tokens 600 --dry-run
+tokentax ask "Tóm tắt chính sách bảo hành?" --provider gemini --model gemini-4-neon --effort low --stats
+tokentax ask "Tóm tắt chính sách bảo hành?" --provider anthropic --model claude-opus-5-5 --effort low --stats
 
-# Optimize Vietnamese input losslessly (NFC + whitespace + punctuation + ALL-CAPS + JSON->TSV)
-tokentax optimize prompt.txt --normalize-caps --compact-json -o prompt.opt.txt
-
-# Compare effective cost per 1M English-equivalent words & pick cheapest models for Vietnamese
+# 4. Effective cost per 1M English-equivalent words & cheapest model routing
 tokentax price --lang vie_Latn --providers openai google anthropic deepseek
 tokentax route --lang vie_Latn --cache-hit 0.5 --input-ratio 3 --output-ratio 1 --top 3
+```
+
+Or in **3 lines of Python** (runnable offline example: [`examples/vietnamese_quickstart.py`](examples/vietnamese_quickstart.py)):
+
+```python
+from tokentax import connect
+
+client = connect("gemini-4-neon", provider="gemini", effort="low", output_style="concise")
+print(client.ask("Thời hạn bảo hành là bao lâu?", context=chunks, max_context_tokens=600).text)
 ```
 
 Tokenizer specs:
@@ -151,11 +165,12 @@ tokentax strategies --data belebele --langs vie_Latn --limit 100 \
   --strategies native native_concise native_direct --model gpt-4o-mini --out results/vi.jsonl
 
 # Provider presets: openai, gemini, anthropic, deepseek, openrouter, ollama
+# Control thinking/reasoning tokens with --effort (low | medium | high | xhigh | max)
 export GEMINI_API_KEY=...
-tokentax strategies --data belebele --langs vie_Latn --provider gemini --model gemini-2.5-flash
+tokentax strategies --data belebele --langs vie_Latn --provider gemini --model gemini-4-neon --effort low
 
 export ANTHROPIC_API_KEY=...
-tokentax strategies --data belebele --langs vie_Latn --provider anthropic --model claude-haiku-4.5
+tokentax strategies --data belebele --langs vie_Latn --provider anthropic --model claude-opus-5-5 --effort low
 ```
 
 `--out` stores every call (including the raw model output, for auditing). Rerunning the same
@@ -238,7 +253,10 @@ Indicative `vie_Latn` output (override bundled reference rates anytime with `--p
 | claude-haiku-4.5 | anthropic | tiktoken:cl100k_base* | 2.44x* | +144% | \$3.25 | \$16.25 | \$19.50 |
 | gemini-2.5-pro | google | hf:unsloth/gemma-3-4b-it* | 1.37x* | +37% | \$2.28 | \$18.24 | \$20.52 |
 | gpt-4o | openai | tiktoken:o200k_base | 1.49x | +49% | \$4.95 | \$19.81 | \$24.77 |
+| gemini-4-neon | google | hf:unsloth/gemma-3-4b-it* | 1.37x* | +37% | \$5.47 | \$27.36 | \$32.84 |
+| claude-sonnet-5-5 | anthropic | tiktoken:cl100k_base* | 2.44x* | +144% | \$6.50 | \$32.50 | \$39.00 |
 | claude-sonnet-4 | anthropic | tiktoken:cl100k_base* | 2.44x* | +144% | \$9.75 | \$48.76 | \$58.51 |
+| claude-opus-5-5 | anthropic | tiktoken:cl100k_base* | 2.44x* | +144% | \$13.00 | \$65.01 | \$78.01 |
 
 *\*Proxy tokenizer from FLORES-200 (proprietary API tokenizer not published locally).*
 
@@ -259,33 +277,20 @@ tokentax measure --corpus flores200_dataset/devtest \
 
 ```python
 from tokentax import (
-    corpus,
-    llm,
-    measure,
-    middleware,
-    normalize,
-    optimize,
-    pricing,
-    rag,
-    report,
-    tokenizers,
+    connect,
+    load_parity_table,
+    load_prices,
+    optimize_with_report,
+    pack_rag_context,
+    route_cheapest,
 )
 
-clean = normalize.normalize_text(user_prompt)  # NFC + strip zero-width junk
-issues = normalize.inspect_text(user_prompt)  # what would change, and why
-opt = optimize.optimize_with_report(user_prompt, normalize_caps=True, compact_json=True)
-packed = rag.pack_rag_context("chính sách bảo hành", rag_chunks, max_tokens=400)
-client = middleware.OptimizingClient(
-    llm.create_client("gemini-2.5-flash", provider="gemini"),
-    output_style="concise",
-)
+opt = optimize_with_report(user_prompt, normalize_caps=True, compact_json=True)
+packed = pack_rag_context("chính sách bảo hành", rag_chunks, max_tokens=400)
+cheapest = route_cheapest("vie_Latn", load_prices(), load_parity_table())
 
-cheapest = pricing.route_cheapest("vie_Latn", pricing.load_prices(), pricing.load_parity_table())
-
-data = corpus.load_sample()  # or corpus.load_parallel_dir(path)
-counters = [tokenizers.load_counter("tiktoken:o200k_base")]
-results = measure.measure(data, counters, pivot="eng_Latn")
-print(report.to_markdown(results))
+client = connect("gemini-4-neon", provider="gemini", effort="low", output_style="concise")
+reply = client.ask("Thời hạn bảo hành là bao lâu?", context=rag_chunks, max_context_tokens=400)
 ```
 
 ## What `normalize` does and doesn't do

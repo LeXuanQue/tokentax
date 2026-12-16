@@ -88,5 +88,32 @@
     "output_per_1m": 0.15,
     "cached_input_per_1m": null,
     "tokenizer_is_proxy": false
+  },
+  {
+    "model": "gemini-4-neon",
+    "provider": "google",
+    "tokenizer": "hf:unsloth/gemma-3-4b-it",
+    "input_per_1m": 3.00,
+    "output_per_1m": 15.00,
+    "cached_input_per_1m": 0.15,
+    "tokenizer_is_proxy": true
+  },
+  {
+    "model": "claude-sonnet-5-5",
+    "provider": "anthropic",
+    "tokenizer": "tiktoken:cl100k_base",
+    "input_per_1m": 2.00,
+    "output_per_1m": 10.00,
+    "cached_input_per_1m": 0.10,
+    "tokenizer_is_proxy": true
+  },
+  {
+    "model": "claude-opus-5-5",
+    "provider": "anthropic",
+    "tokenizer": "tiktoken:cl100k_base",
+    "input_per_1m": 4.00,
+    "output_per_1m": 20.00,
+    "cached_input_per_1m": 0.20,
+    "tokenizer_is_proxy": true
   }
 ]

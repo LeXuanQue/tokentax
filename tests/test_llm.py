@@ -164,3 +164,25 @@ def test_create_client_uses_provider_presets(monkeypatch):
     client = create_client("claude-haiku-4.5", provider="anthropic")
     assert isinstance(client, AnthropicClient)
     assert called["args"] == (None, "ANTHROPIC_API_KEY")
+
+
+def test_effort_parameter_forwards_correctly_and_validates():
+    from tokentax.llm import AnthropicClient, create_client
+
+    fake_openai = FakeCompletions()
+    openai_sdk = SimpleNamespace(chat=SimpleNamespace(completions=fake_openai))
+    OpenAICompatibleClient("gemini-4-neon", effort="low", sdk_client=openai_sdk).complete(
+        MESSAGES, max_tokens=32
+    )
+    assert fake_openai.calls[0]["reasoning_effort"] == "low"
+
+    fake_anthropic = FakeAnthropicMessages()
+    anthropic_sdk = SimpleNamespace(messages=fake_anthropic)
+    AnthropicClient("claude-opus-5-5", effort="low", sdk_client=anthropic_sdk).complete(
+        MESSAGES, max_tokens=32
+    )
+    assert fake_anthropic.calls[0]["output_config"] == {"effort": "low"}
+    assert "temperature" not in fake_anthropic.calls[0]
+
+    with pytest.raises(ValueError, match="Unknown effort"):
+        create_client("claude-opus-5-5", provider="anthropic", effort="turbo")

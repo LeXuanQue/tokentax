@@ -150,3 +150,10 @@ def test_cli_price_and_route_commands(capsys):
     out_route = capsys.readouterr().out
     assert code_route == 0
     assert len(out_route.splitlines()) == 3
+
+
+def test_bundled_prices_include_gemini_4_neon_and_claude_5_5_models():
+    by_model = {p.model: p for p in load_prices()}
+    assert by_model["gemini-4-neon"].cached_input_per_1m == pytest.approx(0.15)
+    assert by_model["claude-sonnet-5-5"].cached_input_per_1m == pytest.approx(0.10)
+    assert by_model["claude-opus-5-5"].cached_input_per_1m == pytest.approx(0.20)
