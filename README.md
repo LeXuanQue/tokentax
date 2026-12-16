@@ -358,6 +358,39 @@ Indicative `vie_Latn` output (override bundled reference rates anytime with `--p
 
 *\*Proxy tokenizer from FLORES-200 (proprietary API tokenizer not published locally).*
 
+### Pricing one real request (`cost`), e.g. DeepSeek
+
+`tokentax cost` counts a prompt's tokens locally and prices a single request, split into
+cache-miss input, cache-hit input and output:
+
+```bash
+tokentax cost prompt.txt --model deepseek-flash --output-tokens 300 --cache-hit 0.5
+tokentax cost --text "Xin chào" --model deepseek-flash --off-peak
+```
+
+- DeepSeek has no token-count endpoint, so the pre-call count is a local estimate (the model's
+  tokenizer from the price table, shown with a `proxy` note). Pass `-t` to use another one.
+- After a real call the exact numbers come from the response: `Completion.input_tokens`,
+  `output_tokens` and `cached_input_tokens` (DeepSeek's `prompt_cache_hit_tokens`, or OpenAI's
+  `prompt_tokens_details.cached_tokens`). Price them with `compute_cost`:
+
+```python
+from tokentax.pricing import compute_cost, find_price, load_prices
+
+completion = client.complete(messages, max_tokens=256)
+cost = compute_cost(
+    find_price("deepseek-flash", load_prices()),
+    input_tokens=completion.input_tokens,
+    cached_input_tokens=completion.cached_input_tokens,
+    output_tokens=completion.output_tokens,
+)
+print(f"${cost.total_cost:.6f}")  # add rate_multiplier=0.5 for DeepSeek off-peak hours
+```
+
+- Bundled DeepSeek rates are the **peak-hour** USD rates from DeepSeek's pricing page; off-peak is
+  half (`--off-peak` / `rate_multiplier=0.5`). Providers change prices, so check their page and
+  override with `--prices my_prices.json` when it matters.
+
 ## Measuring on FLORES-200 or your own data
 
 `--corpus` accepts any directory of line-aligned files named `<lang>.<anything>`: line *i* of

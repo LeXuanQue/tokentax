@@ -192,6 +192,73 @@ def route_cheapest(
     return ranked[:top]
 
 
+@dataclass(frozen=True)
+class CostBreakdown:
+    """Cost in USD of one request, split by how the provider bills it."""
+
+    model: str
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+    cache_miss_cost: float
+    cache_hit_cost: float
+    output_cost: float
+
+    @property
+    def total_cost(self) -> float:
+        return self.cache_miss_cost + self.cache_hit_cost + self.output_cost
+
+
+def find_price(model: str, prices: Sequence[ModelPrice]) -> ModelPrice:
+    """Return the price entry named ``model`` or raise ``ValueError`` listing known models."""
+    for price in prices:
+        if price.model == model:
+            return price
+    known = ", ".join(sorted(p.model for p in prices))
+    raise ValueError(f"Unknown model {model!r}; known models: {known}")
+
+
+def compute_cost(
+    price: ModelPrice,
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    cached_input_tokens: int = 0,
+    rate_multiplier: float = 1.0,
+) -> CostBreakdown:
+    """Price one request from real token counts.
+
+    ``input_tokens`` is the total prompt size; ``cached_input_tokens`` is the part of it served
+    from the provider's prompt cache. ``rate_multiplier`` scales every rate (0.5 models
+    DeepSeek's off-peak discount). Models with no cache price bill cached tokens at the input rate.
+    """
+    if input_tokens < 0:
+        raise ValueError(f"input_tokens must be >= 0, got {input_tokens}")
+    if output_tokens < 0:
+        raise ValueError(f"output_tokens must be >= 0, got {output_tokens}")
+    if not 0 <= cached_input_tokens <= input_tokens:
+        raise ValueError(
+            f"cached_input_tokens must be between 0 and input_tokens ({input_tokens}), "
+            f"got {cached_input_tokens}"
+        )
+    if rate_multiplier <= 0:
+        raise ValueError(f"rate_multiplier must be positive, got {rate_multiplier}")
+
+    cache_rate = (
+        price.cached_input_per_1m if price.cached_input_per_1m is not None else price.input_per_1m
+    )
+    per_token = rate_multiplier / 1_000_000
+    return CostBreakdown(
+        model=price.model,
+        input_tokens=input_tokens,
+        cached_input_tokens=cached_input_tokens,
+        output_tokens=output_tokens,
+        cache_miss_cost=(input_tokens - cached_input_tokens) * price.input_per_1m * per_token,
+        cache_hit_cost=cached_input_tokens * cache_rate * per_token,
+        output_cost=output_tokens * price.output_per_1m * per_token,
+    )
+
+
 def _format_money(amount: float, currency: str) -> str:
     upper = currency.upper()
     if upper == "USD":

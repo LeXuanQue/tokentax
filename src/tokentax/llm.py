@@ -35,6 +35,14 @@ def _is_fatal(exc: Exception) -> bool:
     )
 
 
+def _cached_input_tokens(usage: Any) -> int:
+    """Prompt tokens served from cache: DeepSeek's flat field, else OpenAI's nested one."""
+    hit = getattr(usage, "prompt_cache_hit_tokens", None)
+    if hit is None:
+        hit = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", None)
+    return int(hit or 0)
+
+
 def _validate_effort(effort: str | None) -> str | None:
     if effort is not None and effort not in EFFORT_LEVELS:
         raise ValueError(f"Unknown effort {effort!r}; choose from {EFFORT_LEVELS}")
@@ -52,6 +60,7 @@ class Completion:
     text: str
     input_tokens: int
     output_tokens: int
+    cached_input_tokens: int = 0
 
 
 class ChatClient(Protocol):
@@ -164,6 +173,7 @@ class OpenAICompatibleClient:
             text=response.choices[0].message.content or "",
             input_tokens=usage.prompt_tokens,
             output_tokens=usage.completion_tokens,
+            cached_input_tokens=_cached_input_tokens(usage),
         )
 
 
