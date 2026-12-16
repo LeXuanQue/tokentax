@@ -48,6 +48,9 @@ client = connect("gemini-4-neon", provider="gemini", effort="low", output_style=
 print(client.ask("Thời hạn bảo hành là bao lâu?", context=chunks, max_context_tokens=600).text)
 ```
 
+Already have an app that calls the OpenAI or Anthropic SDK? Add **one line** and every request
+is cleaned automatically: see [Automatic optimization](#automatic-optimization-one-line-for-an-existing-app).
+
 Tokenizer specs:
 
 | Spec | Example | Backend |
@@ -223,12 +226,107 @@ tokentax cache-check system_prompt.txt
 
 - **Fenced code safety:** `` ```...``` `` blocks are preserved verbatim (unless `--compact-json`
   converts a flat JSON object array into shorter TSV).
-- **Safe ALL-CAPS detection:** `--normalize-caps` only converts lines with `>= 3` words containing
-  non-ASCII uppercase letters (so acronyms like `API JSON HTTP` and `TP.HCM` stay untouched).
+- **ALL-CAPS detection:** `--normalize-caps` only converts lines with `>= 3` words containing
+  non-ASCII uppercase letters, so an all-ASCII line such as `API JSON HTTP` is left alone. A line
+  that does qualify is converted as a whole, so proper nouns and acronyms inside it (for example
+  `TP.HCM` in `HÀ NỘI VÀ TP.HCM THEO NGHỊ ĐỊNH`) are lowercased too. The flag is off by default.
 - **RAG pruning & runtime middleware:** `rag.pack_rag_context` cleans, deduplicates, and ranks
   Vietnamese sentences under `max_tokens` (preserving `TP.HCM`, `Điều 1.`, `3.5`), while
   `middleware.OptimizingClient` wraps any OpenAI/Gemini/Claude `ChatClient` to apply lossless
   cleanup, `optimize.concise_vietnamese_prompt(style)`, and cache-prefix warnings automatically.
+
+## Automatic optimization: one line for an existing app
+
+**The problem.** Your app already sends Vietnamese (or other non-English) text to OpenAI or
+Claude. Some of what it sends is wasted: accents stored as separate characters (NFD), invisible
+characters, runs of spaces, fancy punctuation. It looks identical on screen but costs more
+tokens (see [the NFD results](#results-the-hidden-cost-of-nfd-text)). Cleaning it by hand at
+every call site is tedious and easy to forget.
+
+**The fix.**
+
+```python
+import tokentax.auto
+
+tokentax.auto.enable()  # once, at startup
+```
+
+From then on every OpenAI and Anthropic chat request is cleaned just before it leaves your
+process. Your existing code, clients and prompts stay as they are, and it works for clients
+created before or after the call.
+
+Try it without an API key (it uses a fake in-memory server and prints what would be sent):
+
+```bash
+pip install "tokentax[llm]"
+python examples/auto_quickstart.py
+# UTF-8 bytes sent without tokentax.auto: 49
+# UTF-8 bytes sent with    tokentax.auto: 38
+# Same visible text: True
+```
+
+### What it changes
+
+| Cleaned | Default | Example |
+|---|---|---|
+| Decomposed accents become composed (NFC) | on | `e` + `◌̂` + `◌̣` becomes `ệ` |
+| Invisible junk removed (zero-width space, BOM, soft hyphen) | on | `bảo​hành` becomes `bảohành` |
+| Extra spaces, trailing spaces, repeated blank lines collapsed | on | `a    b` becomes `a b` |
+| Typographic punctuation becomes ASCII (`“ ” ‘ ’ – — …`, non-breaking space) | on | `…` becomes `...` |
+| ALL-CAPS lines become sentence case | **off** (`normalize_caps=True`) | `ĐIỀU KHOẢN CHUNG` becomes `Điều khoản chung` |
+| Flat JSON arrays become TSV when shorter | **off** (`compact_json=True`) | |
+| Short "answer concisely in Vietnamese" instruction added to the system prompt | **off** (`output_style=...`) | |
+
+It never translates or rewrites your words, keeps fenced code blocks verbatim, and keeps ZWJ/ZWNJ
+(they carry meaning in Persian, Indic scripts and emoji).
+
+It only touches `system`, `developer` and `user` text (including text parts and Anthropic
+`system` blocks, with `cache_control` kept). Assistant and tool messages, images, tool
+definitions and every other argument are left alone, and your own objects are never mutated.
+
+### Options
+
+```python
+tokentax.auto.enable(
+    output_style="concise",  # "concise" | "bullets" | "json" | "direct"
+    normalize_punctuation=True,  # set False for legal text where "—" and "…" must stay
+    normalize_caps=False,
+    compact_json=False,
+    counter=tokentax.load_counter("tiktoken:o200k_base"),  # makes stats() use real tokens
+)
+print(tokentax.auto.stats())  # calls, tokens before/after, how many calls had NFD text
+tokentax.auto.disable()  # restore the original SDK methods
+```
+
+### Which one should I use?
+
+| You have | Use |
+|---|---|
+| An existing app that already calls the `openai` or `anthropic` SDK | `tokentax.auto.enable()` |
+| New code that asks in Vietnamese, with RAG packing and effort control | `connect()` or `tokentax ask` |
+| A file to clean once | `tokentax optimize` |
+
+### Good to know
+
+- **Savings depend on your text.** The big wins are NFD text and bloated inputs. Text that is
+  already NFC and tidy saves roughly nothing, which is fine: nothing is lost either.
+- **It does not shorten the model's answer by itself.** Only `output_style` asks for that, and it
+  adds an instruction to the input. So with `output_style` set, `stats()` can show *more* input
+  tokens after than before; the saving is on the output side, which `stats()` does not measure.
+- **Opt-in and safe to leave in place.** Nothing is patched at install or import time. If
+  optimization ever raises, your original request is sent unchanged and a warning is logged to
+  the `tokentax.auto` logger. Errors from the SDK itself are never swallowed.
+- **Kill switch.** `TOKENTAX_DISABLE=1` turns it off without a code change, even after
+  `enable()` was called.
+- **What is covered.** `openai` `chat.completions.create` and `anthropic` `messages.create`,
+  sync and async. OpenAI-compatible providers used through the OpenAI SDK (Gemini, DeepSeek,
+  OpenRouter, Ollama) are covered too. The Responses API, streaming helpers and `beta`
+  namespaces are not.
+- **Multiple worker processes** (gunicorn, uvicorn workers) each need the call: put it in a
+  module every worker imports.
+- **Check quality on your own data.** Punctuation and ALL-CAPS changes can alter exact wording.
+  Use [`tokentax strategies`](#strategies-save-tokens-without-losing-accuracy) to measure accuracy
+  before and after.
 
 ## Effective pricing & routing (`price` / `route`)
 
