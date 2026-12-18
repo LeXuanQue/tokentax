@@ -72,6 +72,24 @@
     "tokenizer_is_proxy": false
   },
   {
+    "model": "deepseek-flash",
+    "provider": "deepseek",
+    "tokenizer": "hf:deepseek-ai/DeepSeek-V3",
+    "input_per_1m": 0.30,
+    "output_per_1m": 1.20,
+    "cached_input_per_1m": 0.006,
+    "tokenizer_is_proxy": true
+  },
+  {
+    "model": "deepseek-v4-pro",
+    "provider": "deepseek",
+    "tokenizer": "hf:deepseek-ai/DeepSeek-V3",
+    "input_per_1m": 1.32,
+    "output_per_1m": 3.96,
+    "cached_input_per_1m": 0.044,
+    "tokenizer_is_proxy": true
+  },
+  {
     "model": "qwen3-8b",
     "provider": "qwen",
     "tokenizer": "hf:Qwen/Qwen3-8B",

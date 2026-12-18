@@ -50,7 +50,17 @@ tokentax cache-check --text "request_id=99 Bạn là trợ lý CSKH."
 # 4. Xem giá thực tế theo 1M từ tiếng Việt & chọn model rẻ nhất (theo USD hoặc VNĐ)
 tokentax price --lang vie_Latn --providers openai google anthropic deepseek
 tokentax route --lang vie_Latn --cache-hit 0.5 --input-ratio 3 --output-ratio 1 --currency VND --fx-rate 25000 --top 3
+
+# 5. Đếm token & tính chi phí một request (vd. DeepSeek), tách cache-hit / cache-miss / output
+tokentax cost prompt.txt --model deepseek-flash --output-tokens 300 --cache-hit 0.5
+tokentax cost --text "Xin chào" --model deepseek-flash --off-peak   # giờ thấp điểm = 50% giá
 ```
+
+> DeepSeek không có API đếm token, nên số token trước khi gọi là **ước lượng** bằng tokenizer cục bộ.
+> Sau khi gọi thật, số chính xác nằm ở `Completion.input_tokens`, `output_tokens` và
+> `cached_input_tokens`; đưa vào `tokentax.pricing.compute_cost` để ra chi phí. Giá DeepSeek đi kèm
+> là giá **giờ cao điểm** (USD) lấy từ trang giá của DeepSeek; giá có thể đổi, hãy đối chiếu và
+> ghi đè bằng `--prices my_prices.json` khi cần.
 
 ---
 

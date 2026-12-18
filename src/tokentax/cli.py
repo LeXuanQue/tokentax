@@ -26,7 +26,9 @@ from tokentax.middleware import OptimizingClient, audit_cache_prefix
 from tokentax.normalize import inspect_text, normalize_text
 from tokentax.optimize import OutputStyle, optimize_with_report
 from tokentax.pricing import (
+    compute_cost,
     estimate_prices,
+    find_price,
     load_parity_table,
     load_prices,
     prices_csv,
@@ -40,6 +42,7 @@ from tokentax.tokenizers import load_counter
 EXIT_OK = 0
 EXIT_ISSUES = 1
 EXIT_USAGE = 2
+OFF_PEAK_MULTIPLIER = 0.5  # DeepSeek bills off-peak hours at half the peak rate
 
 _PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n+")
 _ASK_STYLES = ("concise", "bullets", "json", "direct", "none")
@@ -164,6 +167,24 @@ def _build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("route", help="Pick the cheapest models for a language by effective cost")
     _add_pricing_args(r)
     r.add_argument("--top", type=int, default=3, help="Number of cheapest models to return")
+
+    c = sub.add_parser("cost", help="Count a prompt's tokens and price one request for a model")
+    c.add_argument("input", nargs="?", type=Path, help="Prompt text file (or use --text)")
+    c.add_argument("--text", help="Inline prompt text instead of a file")
+    c.add_argument("--model", required=True, help="Model name from the price table")
+    c.add_argument("--prices", type=Path, help="Optional JSON file of model prices")
+    c.add_argument(
+        "-t",
+        "--tokenizer",
+        help="Tokenizer spec (default: the tokenizer listed for the model in the price table)",
+    )
+    c.add_argument("--output-tokens", type=int, default=0, help="Expected completion tokens")
+    c.add_argument("--cache-hit", type=float, default=0.0, help="Share of input cached, 0..1")
+    c.add_argument(
+        "--off-peak",
+        action="store_true",
+        help=f"Apply the DeepSeek off-peak rate ({OFF_PEAK_MULTIPLIER:.0%} of peak)",
+    )
 
     strategy_cli.add_parser(sub)
     return parser
@@ -466,7 +487,46 @@ def _run_route(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _read_prompt(args: argparse.Namespace) -> str:
+    if args.text is not None and args.input is not None:
+        raise ValueError("Pass either an input path or --text, not both")
+    if args.text is not None:
+        return str(args.text)
+    if args.input is None:
+        raise ValueError("Pass an input path or --text")
+    return Path(args.input).read_text(encoding="utf-8")
+
+
+def _run_cost(args: argparse.Namespace) -> int:
+    if not 0.0 <= args.cache_hit <= 1.0:
+        raise ValueError(f"--cache-hit must be between 0 and 1, got {args.cache_hit}")
+    price = find_price(args.model, load_prices(args.prices))
+    counter = load_counter(args.tokenizer or price.tokenizer)
+    input_tokens = counter.count(_read_prompt(args))
+    cost = compute_cost(
+        price,
+        input_tokens=input_tokens,
+        cached_input_tokens=int(input_tokens * args.cache_hit),
+        output_tokens=args.output_tokens,
+        rate_multiplier=OFF_PEAK_MULTIPLIER if args.off_peak else 1.0,
+    )
+    lines = [
+        f"model: {price.model} (tokenizer: {counter.name})",
+        f"input tokens: {cost.input_tokens} (cached {cost.cached_input_tokens})",
+        f"output tokens: {cost.output_tokens}",
+        f"cache-miss input: ${cost.cache_miss_cost:.6f}",
+        f"cache-hit input: ${cost.cache_hit_cost:.6f}",
+        f"output: ${cost.output_cost:.6f}",
+        f"total: ${cost.total_cost:.6f}",
+    ]
+    if args.tokenizer is None and price.tokenizer_is_proxy:
+        lines.append("note: proxy tokenizer, so token counts are estimates")
+    print("\n".join(lines))
+    return EXIT_OK
+
+
 _COMMANDS = {
+    "cost": _run_cost,
     "demo": _run_demo,
     "ask": _run_ask,
     "measure": _run_measure,
